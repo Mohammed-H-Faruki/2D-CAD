@@ -1,6 +1,6 @@
 [package]
 name = "twodcad"
-version = "0.22.0"
+version = "0.23.0"
 description = "2DCAD: a 2D drafting app"
 authors = ["the 2DCAD authors"]
 license = "GPL-3.0-or-later"

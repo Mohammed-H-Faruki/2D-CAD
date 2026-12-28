@@ -29,6 +29,7 @@ import * as R9G from './r9geom.js';
 import * as APP9 from './app9.js';
 import * as RC from './recovery.js';
 import * as FID from './fidelity.js';
+import * as PIC from './pictures.js';
 import { installR10, HOOKS as R10H } from './r10.js';
 import * as APP10 from './app10.js';
 import * as DB from './dynblock.js';
@@ -159,7 +160,7 @@ function normalizeDoc(d) {
   for (const e of n.ents) if (!n.layers.find((l) => l.name === e.layer)) n.layers.push({ name: e.layer, color: 7, visible: true, locked: false });
   n.current = n.layers.find((l) => l.name === d.current) ? d.current : '0';
   if (d.lwdisplay) n.lwdisplay = true;
-  for (const k of ['textStyles', 'ctextstyle', 'dimStyles', 'cdimstyle', 'modelPlot', 'layiso', 'insbase', 'groups', 'constraints', 'tableStyles', 'ctablestyle', 'pdmode', 'pdsize', 'cbarHidden', 'dconHidden']) if (d[k] != null) n[k] = d[k];
+  for (const k of ['textStyles', 'ctextstyle', 'dimStyles', 'cdimstyle', 'modelPlot', 'layiso', 'insbase', 'groups', 'constraints', 'tableStyles', 'ctablestyle', 'pdmode', 'pdsize', 'cbarHidden', 'dconHidden', 'mlstyles', 'cmlstyle', 'mleaderStyles', 'carry']) if (d[k] != null) n[k] = d[k];
   // layouts: saved files are canonical; a working copy (paper space swapped in) is put back first
   if (Array.isArray(d.layouts)) {
     const src = LY.canonical(d);
@@ -3173,10 +3174,19 @@ async function dwgFetch(url, body, what) {
     return r;
   } finally { busy(''); }
 }
-async function dwgBytes(version) {
+// DWG: written through DXF 2000 text (the converter takes the newer dimensions in it too)
+async function dwgBytes(version, imageFile) {
   const D = await loadDXF();
-  const r = await dwgFetch('/api/dwg/save?version=' + encodeURIComponent(version), D.writeDXF(canon(doc), { version: 'R2000' }), 'save');
+  const r = await dwgFetch('/api/dwg/save?version=' + encodeURIComponent(version), D.writeDXF(canon(doc), { version: 'R2000', dwg: true, imageFile }), 'save');
   return new Uint8Array(await r.arrayBuffer());
+}
+/** Pictures go next to the drawing before it is written; returns the names the file should use for them. */
+async function picturesFor(handle, name) {
+  if (!PIC.imageEnts(doc).length) return undefined;
+  const t = docTabs[curTab];
+  const res = await PIC.placePictures(doc, handle && handle.nativeId != null ? handle.nativeId : null, t && t.srcId != null ? t.srcId : null);
+  if (res.unsaved) echo(`${res.unsaved} picture${res.unsaved === 1 ? ' was' : 's were'} not written next to ${name}${handle && handle.nativeId != null ? '' : ' (a web page has no folder to write to: use the desktop app, or keep the picture files with the drawing yourself)'}. The drawing still refers to ${res.unsaved === 1 ? 'it' : 'them'} by file name.`, 'err');
+  return (e) => res.files.get(e.id);
 }
 // tells the user up front when the server has no converter (the request would answer 503 anyway)
 async function dwgCheck() {
@@ -3211,14 +3221,19 @@ async function loadFile(file, handle) {
     }
     if (run) cancelCommand(true);
     const dropped = d && d.dropped && Object.keys(d.dropped).length ? { ...d.dropped } : null;
+    const kept = d ? FID.describeCarried(d) : null;
+    let pics = null;
+    if (d && PIC.imageEnts(d).some((e) => e.file && !e.src)) pics = await PIC.loadPictures(d, handle && handle.nativeId != null ? handle.nativeId : null);
     const nd = normalizeDoc(d);
     if (!pristine()) newTab(nm);
-    if (docTabs[curTab]) { docTabs[curTab].dropped = dropped; docTabs[curTab].lossOk = ''; }
+    if (docTabs[curTab]) { docTabs[curTab].dropped = dropped; docTabs[curTab].lossOk = ''; docTabs[curTab].srcId = handle && handle.nativeId != null ? handle.nativeId : null; }
     fileName = nm; fileHandle = nh; dwgVersion = nv; untitled = false; dirty = false; resetHistory(); readOnly = roNext; roNext = false; if (readOnly) fileHandle = null;
     replaceDoc(nd, true); updateTitle();
     if (!curLayout()) zoomExtents();
     SH.noteRecent(file.name, handle || null); noteSaved(); if (app18h) app18h.keepThumb(file.name);
     echo(`Opened ${file.name} (${doc.ents.length} objects, ${doc.layers.length} layers).`, 'ok');
+    if (kept && kept.length) echo(`${file.name} holds objects 2DCAD doesn't show yet: ${kept.join(', ')}. They are kept unchanged and saved back with the drawing (DWG, DXF 2000 / 2018 and .2dcad files).`);
+    if (pics && pics.missing.length) echo(`${pics.missing.length} picture file${pics.missing.length === 1 ? '' : 's'} not found next to ${file.name} (${pics.missing.slice(0, 5).join(', ')}${pics.missing.length > 5 ? ', ...' : ''}): shown as ${pics.missing.length === 1 ? 'a frame' : 'frames'}. The drawing keeps the file names.`, 'err');
     if (dropped) echo(`${file.name} holds objects 2DCAD can't read yet: ${FID.describeDropped(dropped).join(', ')}. They are not shown, and saving this drawing would leave them out (2DCAD asks first). Keep the original file.`, 'err');
   } catch (e) { console.error(e); echo(`Could not open ${file.name}: ${e.message}`, 'err'); }
 }
@@ -3257,7 +3272,8 @@ const SAVE_TYPES = {
   dxf12: { description: 'DXF R12 format (*.dxf)', accept: { 'application/dxf': ['.dxf'] } },
   dxf2000: { description: 'DXF 2000 format (*.dxf)', accept: { 'application/dxf': ['.dxf'] } },
 };
-const DXF_FLAVOURS = [{ name: 'R12', label: 'DXF R12 format (*.dxf)' }, { name: 'R2000', label: 'DXF 2000 format (*.dxf)' }];
+const DXF_FLAVOURS = [{ name: 'R2018', label: 'DXF 2018 format (*.dxf)' }, { name: 'R2000', label: 'DXF 2000 format (*.dxf)' }, { name: 'R12', label: 'DXF R12 format (*.dxf)' }];
+const dxfLabel = (v) => (v === 'R2018' ? '2018 format' : v === 'R2000' ? '2000 format' : 'R12 format');
 let lastDxfFlavour = 'R12';
 
 // small "Files of type" step: resolves to the chosen option's name, or null on Cancel
@@ -3299,14 +3315,16 @@ async function lossCheck(fmt, name) {
 }
 // writes the drawing in the format chosen by extension (and DWG version / DXF flavour)
 async function writeAs(name, fmt, ver, handle) {
-  if (!(await lossCheck(fmt === 'dxf' ? (ver === 'R2000' ? 'dxf2000' : 'dxf12') : fmt, name))) throw Object.assign(new Error('Not saved.'), { name: 'AbortError' });
+  if (!(await lossCheck(fmt === 'dxf' ? (ver === 'R2000' ? 'dxf2000' : ver === 'R2018' ? 'dxf2018' : 'dxf12') : fmt, name))) throw Object.assign(new Error('Not saved.'), { name: 'AbortError' });
   if (fmt === 'dwg') {
     if (!(await dwgCheck())) throw Object.assign(new Error('DWG support is not installed.'), { quiet: true });
-    return writeFile(name, await dwgBytes(ver), 'DWG drawing', 'application/acad', '.dwg', handle);
+    return writeFile(name, await dwgBytes(ver, await picturesFor(handle, name)), 'DWG drawing', 'application/acad', '.dwg', handle);
   }
   if (fmt === 'dxf') {
     const D = await loadDXF();
-    return writeFile(name, D.writeDXF(canon(doc), ver === 'R2000' ? { version: 'R2000' } : undefined), 'DXF drawing', 'application/dxf', '.dxf', handle);
+    const modern = ver === 'R2000' || ver === 'R2018';
+    const imageFile = modern ? await picturesFor(handle, name) : undefined;
+    return writeFile(name, D.writeDXF(canon(doc), modern ? { version: ver, imageFile } : undefined), 'DXF drawing', 'application/dxf', '.dxf', handle);
   }
   const json = JSON.stringify(canon(doc), (k, v) => (k === 'activeVp' ? undefined : v));
   return writeFile(name, json, '2DCAD drawing', 'application/json', '.2dcad', handle);
@@ -3381,7 +3399,7 @@ async function fileSave(as) {
     }
     if (fmt === 'dwg') rememberDwgVersion(ver);
     const out = await writeAs(name, fmt, ver, hd);
-    if (fmt === 'dxf') { dirty = false; updateTitle(); app9.clearAutosave(); echo(`Saved ${name} (${ver === 'R2000' ? '2000 format' : 'R12 format'} DXF).`, 'ok'); return; }
+    if (fmt === 'dxf') { dirty = false; updateTitle(); app9.clearAutosave(); echo(`Saved ${name} (${dxfLabel(ver)} DXF).`, 'ok'); return; }
     if (name === fileName) keepPrev(name);
     fileName = name; fileHandle = out || null; untitled = false; noteSaved(); if (app18h) app18h.keepThumb(name);
     if (fmt === 'dwg') dwgVersion = ver;
@@ -3396,7 +3414,7 @@ async function exportDXF() {
     if (!ch) return;
     lastDxfFlavour = ch.type;
     await writeAs(`${baseName(fileName)}.dxf`, 'dxf', ch.type, null);
-    echo(`Exported DXF (${ch.type === 'R2000' ? '2000 format' : 'R12 format'}).`, 'ok');
+    echo(`Exported DXF (${dxfLabel(ch.type)}).`, 'ok');
   } catch (e) { if (e.name !== 'AbortError') { console.error(e); echo(`DXF export failed: ${e.message}`, 'err'); } }
 }
 

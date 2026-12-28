@@ -124,43 +124,53 @@ test('browser storage: a drawing too big for localStorage (about 5 MB) gives a c
 
 // ------------------------------------------------------------------ what a file can't keep
 const DXF_WITH_IMAGE = writeDXF({ version: 1, layers: [{ name: '0', color: 7 }], current: '0', blocks: {}, ents: [{ type: 'line', x1: 0, y1: 0, x2: 10, y2: 0, layer: '0' }] }, { version: 'R2000' })
-  .replace(/(\n\s*0\r?\nENDSEC\r?\n\s*0\r?\nSECTION\r?\n\s*2\r?\nOBJECTS)/, '\n  0\nIMAGE\n  5\n9F\n  8\n0\n 10\n0.0\n 20\n0.0\n 30\n0.0\n  0\nPDFUNDERLAY\n  5\n9E\n  8\n0\n 10\n0.0\n 20\n0.0\n$1');
+  .replace(/(\n\s*0\r?\nENDSEC\r?\n\s*0\r?\nSECTION\r?\n\s*2\r?\nOBJECTS)/, '\n  0\nIMAGE\n  5\n9F\n  8\n0\n 10\n0.0\n 20\n0.0\n 30\n0.0\n  0\nPDFUNDERLAY\n  5\n9E\n  8\n0\n 10\n0.0\n 20\n0.0\n  0\nACAD_PROXY_ENTITY\n  5\n9D\n  8\n0\n 90\n498\n$1');
 
-test('opening a file with pictures and underlays says what is missing, and a save asks first', async () => {
+// Phase 3: objects 2DCAD doesn't show are carried through (a picture without its size, a PDF underlay); only an
+// object it can't keep (a proxy object, whose data holds the handles of the file it came from) is still a loss.
+test('opening a file with objects 2DCAD does not show: kept ones are named, a lost one makes the save ask first', async () => {
   const d = parseDXF(DXF_WITH_IMAGE);
-  assert.deepEqual(d.dropped, { IMAGE: 1, PDFUNDERLAY: 1 }, JSON.stringify(d.dropped));
+  assert.deepEqual(d.kept, { IMAGE: 1, PDFUNDERLAY: 1 }, JSON.stringify(d.kept));
+  assert.deepEqual(d.dropped, { ACAD_PROXY_ENTITY: 1 }, JSON.stringify(d.dropped));
   await newDrawing();
   await L.loadFile({ name: 'site.dxf', text: async () => DXF_WITH_IMAGE, slice: () => ({ arrayBuffer: async () => new TextEncoder().encode('  0\nSE').buffer }) });
   await tick(20);
-  assert.match(hist(3), /site\.dxf holds objects 2DCAD can't read yet: 1 picture, 1 PDF underlay/, hist(3));
+  assert.match(hist(4), /site\.dxf holds objects 2DCAD doesn't show yet: 1 picture, 1 PDF underlay\. They are kept unchanged/, hist(4));
+  assert.match(hist(4), /site\.dxf holds objects 2DCAD can't read yet: 1 object from another program/, hist(4));
   const asked = [];
   L.p1.setLossAsk(async (m) => { asked.push(m); return false; });
   nextSaveName = 'site.2dcad';
   written.delete('site.2dcad');
   await type('QSAVE'); await tick(30);
   assert.equal(asked.length, 1, hist());
-  assert.match(asked[0], /1 picture from the original file/);
-  assert.match(asked[0], /1 PDF underlay from the original file/);
+  assert.match(asked[0], /1 object from another program from the original file/);
+  assert.doesNotMatch(asked[0], /picture|underlay/);
   assert.equal(written.has('site.2dcad'), false, 'Cancel: nothing written');
   assert.match(hist(3), /Not saved/);
-  // Save anyway: written, and the next save only says so in one line
+  // Save anyway: written with the carried objects, and the next save only says so in one line
   L.p1.setLossAsk(async (m) => { asked.push(m); return true; });
   await type('QSAVE'); await tick(30);
   assert.equal(asked.length, 2); assert.ok(written.has('site.2dcad'), hist());
+  const saved = JSON.parse(written.get('site.2dcad'));
+  assert.deepEqual((saved.carry || []).map((r) => r.t), ['IMAGE', 'PDFUNDERLAY'], 'the .2dcad file keeps them');
   await type('L', '0,0', '5,5', '');
   await type('QSAVE'); await tick(30);
-  assert.equal(asked.length, 2, 'asked once per drawing'); assert.match(hist(4), /Not kept in .*1 picture/);
+  assert.equal(asked.length, 2, 'asked once per drawing'); assert.match(hist(4), /Not kept in .*1 object from another program/);
   L.p1.setLossAsk((m) => confirm(m));
 });
 
-test('saving 2DCAD objects as DWG or DXF lists what changes form (pictures, tables, constraints)', () => {
-  const doc = { version: 1, layers: [{ name: '0' }], ents: [{ type: 'image' }, { type: 'image' }, { type: 'table' }, { type: 'wipeout' }, { type: 'xline' }], blocks: {}, constraints: [{ refs: [] }] };
+test('saving 2DCAD objects as DWG or DXF lists what changes form (tables, constraints; pictures only in R12)', () => {
+  const doc = { version: 1, layers: [{ name: '0' }], ents: [{ type: 'image' }, { type: 'image' }, { type: 'table' }, { type: 'wipeout' }, { type: 'xline' }], blocks: {}, constraints: [{ refs: [] }],
+    carry: [{ t: '3DSOLID', g: [[8, '0']] }] };
   const dwg = FID.saveLosses(doc, 'dwg', null).map((x) => x.text).join('\n');
-  assert.match(dwg, /2 pictures saved as a frame only/);
+  assert.doesNotMatch(dwg, /picture|wipeout|3D solid/, 'DWG keeps pictures, wipeouts and carried objects');
   assert.match(dwg, /1 table saved as plain lines and text/);
   assert.match(dwg, /1 geometric or dimensional constraint not saved/);
   assert.doesNotMatch(dwg, /construction line/);
-  assert.match(FID.saveLosses(doc, 'dxf12', null).map((x) => x.text).join('\n'), /1 construction line or ray saved as ordinary lines/);
+  const r12 = FID.saveLosses(doc, 'dxf12', null).map((x) => x.text).join('\n');
+  assert.match(r12, /1 construction line or ray saved as ordinary lines/);
+  assert.match(r12, /2 pictures saved as a frame only/);
+  assert.match(r12, /1 3D solid that 2DCAD keeps without showing them left out/);
   assert.equal(FID.saveLosses(doc, 'twod', null).length, 0, '.2dcad keeps everything');
 });
 

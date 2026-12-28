@@ -34,7 +34,7 @@ import (
 //go:embed web
 var webFS embed.FS
 
-const version = "0.22.0"
+const version = "0.23.0"
 
 // preferredPort keeps the window's address the same from one start to the next, so the
 // browser keeps 2DCAD's settings, recent files and automatic saves (they are stored per address).

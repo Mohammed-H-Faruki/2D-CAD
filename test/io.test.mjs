@@ -228,7 +228,8 @@ if (d4) {
   ok(pv && !pv.invisible && sv && sv.invisible === true && !d4.ents.some(e => e.type === 'text' && e.text === 'P-01'),
      'attributes go onto their insert, invisible ones kept as invisible: ' + JSON.stringify(att));
   const dd = d4.ents.filter(e => e.type === 'dim');
-  ok(dd.length === 7 && dd[6].kind === 'angular' && near(measure(dd[6]), Math.PI / 4), 'six DIMENSIONs + the 3-point angular mapped to real dims: ' + dd.length);
+  ok(dd.length === 8 && dd[7].kind === 'angular' && near(measure(dd[7]), Math.PI / 4), 'six DIMENSIONs, the ordinate and the 3-point angular mapped to real dims: ' + dd.length);
+  ok(dd[6].kind === 'ordinate' && dd[6].axis === 'x' && near(measure(dd[6]), 5), 'ordinate (type 6, X) read as an ordinate dimension: ' + JSON.stringify(dd[6]));
   const [h, v, rot, al, dia, rad] = dd;
   ok(h && h.kind === 'linear' && near(measure(h), 50) && h.text === undefined && h.color === 5 && near(h.p3[1], -10), 'rotated 0 -> horizontal linear: ' + JSON.stringify(h));
   ok(v && v.kind === 'linear' && near(measure(v), 40) && v.text === undefined && near(v.p3[0], 70), 'rotated 90 (flags 128) -> vertical linear');
@@ -236,8 +237,8 @@ if (d4) {
   ok(al && al.kind === 'aligned' && near(measure(al), Math.hypot(10, 10)) && al.text === 'Ø<> TYP', 'aligned + formatted override: ' + (al && al.text));
   ok(dia && dia.kind === 'diameter' && near(dia.p1[0], 100) && near(measure(dia), 20) && near(dia.p3[0], 130), 'diameter');
   ok(rad && rad.kind === 'radius' && near(rad.p1[0], 100) && near(measure(rad), 10) && rad.text === 'R<> TYP', 'radius');
-  ok(d4.ents.filter(e => e.type === 'insert' && (e.block === '*D7' || e.block === '*D8')).length === 3, 'angular / ordinate / arc-length fall back to their blocks');
-  ok(d4.blocks['*D7'] && d4.blocks['*D8'] && !d4.blocks['*D1'] && !d4.blocks['*D6'], 'blocks of mapped dims dropped, fallback blocks kept');
+  ok(d4.ents.filter(e => e.type === 'insert' && e.block === '*D7').length === 2, 'the degenerate angular and arc-length dims fall back to their blocks');
+  ok(d4.blocks['*D7'] && !d4.blocks['*D8'] && !d4.blocks['*D1'] && !d4.blocks['*D6'], 'blocks of mapped dims dropped, fallback blocks kept');
   ok(d4.layers.some(l => l.name === 'Defpoints'), 'Defpoints layer kept');
   // and it writes back out as a clean R12 file
   const again = parseDXF(writeDXF(d4));

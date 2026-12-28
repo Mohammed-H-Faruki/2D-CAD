@@ -137,3 +137,7 @@ jobs:
           app="$PWD/src-tauri/target/universal-apple-darwin/release/bundle/macos/2DCAD.app/Contents/MacOS"
           ls -la "$app"
           TWODCAD_EXE="$app/2DCAD" TWODCAD_TOOLS="$app" LIBREDWG_TESTDATA="$RUNNER_TEMP/libredwg/test/test-data" sh .github/run-logged.sh node test/dwg.test.mjs
+      - name: Test file fidelity (Phase 3) with the built converter
+        run: |
+          app="$PWD/src-tauri/target/universal-apple-darwin/release/bundle/macos/2DCAD.app/Contents/MacOS"
+          TWODCAD_TOOLS="$app" LIBREDWG_TESTDATA="$RUNNER_TEMP/libredwg/test/test-data" sh .github/run-logged.sh node test/phase3.test.mjs

@@ -161,6 +161,82 @@ pub fn bak_path(p: &std::path::Path) -> PathBuf {
     }
 }
 
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"];
+const IMAGE_MAX: u64 = 64 << 20;
+
+fn image_ext_ok(p: &std::path::Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).map(|e| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str())).unwrap_or(false)
+}
+
+/// Where the picture a drawing names is: the path as given (relative to the drawing's folder, or
+/// absolute), else a file of the same name in the drawing's folder (drawings are often moved
+/// with their pictures). Only picture files, and not larger than IMAGE_MAX.
+pub fn resolve_image(drawing: &std::path::Path, given: &str) -> Option<PathBuf> {
+    let given = given.trim();
+    if given.is_empty() || given.len() > 1024 || given.contains('\0') {
+        return None;
+    }
+    let dir = drawing.parent()?;
+    // either slash separates folders, whichever system wrote the drawing
+    let parts: Vec<&str> = given.split(|c| c == '/' || c == '\\').filter(|s| !s.is_empty()).collect();
+    let base = *parts.last()?;
+    let mut tries = Vec::new();
+    let as_given = PathBuf::from(given.replace('\\', std::path::MAIN_SEPARATOR_STR).replace('/', std::path::MAIN_SEPARATOR_STR));
+    if as_given.is_absolute() {
+        tries.push(as_given);
+    } else {
+        let mut p = dir.to_path_buf();
+        for s in &parts {
+            if *s != "." {
+                p.push(s);
+            }
+        }
+        tries.push(p);
+    }
+    tries.push(dir.join(base));
+    tries.into_iter().find(|p| image_ext_ok(p) && std::fs::metadata(p).map(|m| m.is_file() && m.len() <= IMAGE_MAX).unwrap_or(false))
+}
+
+/// Puts a picture next to a drawing being saved and returns the name the drawing should use.
+/// When the drawing is saved in the folder it was opened from and its picture is still there,
+/// the original name is kept and nothing is written. A file that is already there is never
+/// replaced: the same bytes reuse it, other bytes get a new name (photo-2.png, ...).
+pub fn place_image(drawing: &std::path::Path, name: &str, bytes: &[u8], from: Option<(&std::path::Path, &str)>) -> Result<String, String> {
+    let dir = drawing.parent().ok_or("no folder")?;
+    if let Some((src, file)) = from {
+        if !file.is_empty() {
+            if let (Some(orig), Some(sd)) = (resolve_image(src, file), src.parent()) {
+                let same = std::fs::canonicalize(sd).ok().zip(std::fs::canonicalize(dir).ok()).map(|(a, b)| a == b).unwrap_or(false);
+                if same && std::fs::read(&orig).map(|b| b == bytes).unwrap_or(false) {
+                    return Ok(file.to_string());
+                }
+            }
+        }
+    }
+    if bytes.is_empty() || bytes.len() as u64 > IMAGE_MAX {
+        return Err("The picture is empty or too large.".into());
+    }
+    let base: String = name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or("").chars().filter(|c| !"/\\:*?\"<>|".contains(*c) && !c.is_control()).collect();
+    let base = base.trim().trim_start_matches('.').to_string();
+    let p0 = PathBuf::from(if base.is_empty() { "image.png".to_string() } else { base });
+    if !image_ext_ok(&p0) {
+        return Err("Pictures are saved as PNG, JPEG, GIF, BMP, TIFF or WebP files.".into());
+    }
+    let stem = p0.file_stem().and_then(|s| s.to_str()).unwrap_or("image").to_string();
+    let ext = p0.extension().and_then(|s| s.to_str()).unwrap_or("png").to_string();
+    for i in 1..1000 {
+        let n = if i == 1 { format!("{stem}.{ext}") } else { format!("{stem}-{i}.{ext}") };
+        let p = dir.join(&n);
+        match std::fs::read(&p) {
+            Ok(b) if b == bytes => return Ok(n),
+            Ok(_) => continue,
+            Err(_) if p.exists() => continue,
+            Err(_) => return write_atomic(&p, bytes).map(|_| n).map_err(|e| e.to_string()),
+        }
+    }
+    Err("No free file name for the picture.".into())
+}
+
 /// An automatic-save key from the UI: letters, digits and dashes only.
 fn auto_key(req: &Req) -> Option<String> {
     let k = req.query_get("key")?;
@@ -295,6 +371,32 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, req: &Req) -> Resp {
             match res {
                 Ok(()) => json_resp(200, &json!({ "bak": bak })),
                 Err(e) => json_resp(500, &json!({ "error": e.to_string() })),
+            }
+        }
+        "image-in" => {
+            // a picture a drawing refers to (IMAGEDEF file name): looked up next to the drawing
+            let Some(dwg) = st.path(req) else { return bad("unknown file") };
+            let given = req.query_get("path").unwrap_or_default();
+            match resolve_image(&dwg, &given) {
+                Some(p) => match std::fs::read(&p) {
+                    Ok(b) => Resp::new(200, "application/octet-stream", b),
+                    Err(e) => json_resp(500, &json!({ "error": e.to_string() })),
+                },
+                None => json_resp(404, &json!({ "error": "The picture file was not found next to the drawing." })),
+            }
+        }
+        "image-out" => {
+            // a picture saved with a drawing: written next to it (never over another file)
+            if req.method != "POST" {
+                return bad("use POST");
+            }
+            let Some(dwg) = st.path(req) else { return bad("unknown file") };
+            let from = req.query_get("from").and_then(|v| v.parse::<u64>().ok()).and_then(|id| st.files.lock().unwrap().get(&id).cloned());
+            let file = req.query_get("file").unwrap_or_default();
+            let name = req.query_get("name").unwrap_or_default();
+            match place_image(&dwg, &name, &req.body, from.as_deref().map(|f| (f, file.as_str()))) {
+                Ok(n) => json_resp(200, &json!({ "file": n })),
+                Err(e) => json_resp(400, &json!({ "error": e })),
             }
         }
         "autosave-list" => {
@@ -460,4 +562,29 @@ fn open_print_window<R: Runtime>(app: &AppHandle<R>, id: u64) {
             }
         })
         .build();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pictures_next_to_the_drawing() {
+        let d = std::env::temp_dir().join(format!("2dcad-img-{}", random_token()));
+        std::fs::create_dir_all(d.join("img")).unwrap();
+        let dwg = d.join("plan.dwg");
+        std::fs::write(&dwg, b"x").unwrap();
+        std::fs::write(d.join("img").join("a.png"), b"PNG1").unwrap();
+        std::fs::write(d.join("notes.txt"), b"secret").unwrap();
+        assert_eq!(resolve_image(&dwg, "img\\a.png"), Some(d.join("img").join("a.png")));
+        assert_eq!(resolve_image(&dwg, "C:/elsewhere/img/a.png").is_some(), false); // not there, and no a.png beside it
+        std::fs::write(d.join("a.png"), b"PNG1").unwrap();
+        assert_eq!(resolve_image(&dwg, "Z:/old/a.png"), Some(d.join("a.png")));
+        assert_eq!(resolve_image(&dwg, "notes.txt"), None); // only pictures
+        assert_eq!(place_image(&dwg, "a.png", b"PNG1", None).unwrap(), "a.png"); // same bytes: reused
+        assert_eq!(place_image(&dwg, "a.png", b"PNG2", None).unwrap(), "a-2.png"); // never over another file
+        assert_eq!(std::fs::read(d.join("a.png")).unwrap(), b"PNG1");
+        assert_eq!(place_image(&dwg, "img/a.png", b"PNG1", Some((&dwg, "img/a.png"))).unwrap(), "img/a.png"); // same folder: kept
+        assert!(place_image(&dwg, "../x.txt", b"z", None).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

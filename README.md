@@ -1,16 +1,16 @@
-# 2DCAD 0.22 — 2D drafting for Windows and macOS
+# 2DCAD 0.23 — 2D drafting for Windows and macOS
 
 A free drafting app that opens and saves DWG and DXF. One app for Windows and macOS, no internet needed.
 
 ## Start on Windows
-1. Either run the installer **2DCAD_0.22.0_x64-setup.exe**, or use the portable **2DCAD-0.22.0-windows-x64-portable.exe**:
+1. Either run the installer **2DCAD_0.23.0_x64-setup.exe**, or use the portable **2DCAD-0.23.0-windows-x64-portable.exe**:
    copy it anywhere and double-click it (DWG support is inside the exe).
 2. It opens in its own window. Closing the window asks about unsaved drawings, then quits.
 3. Windows SmartScreen may warn because the exe isn't signed: More info > Run anyway.
 4. 2DCAD uses Microsoft Edge WebView2, which Windows 10 and 11 already have (the installer adds it if it's missing).
 
 ## Start on macOS
-1. Open **2DCAD-0.22.0-macos-universal.dmg** and drag **2DCAD** to Applications (or unzip the .zip). It runs on Apple
+1. Open **2DCAD-0.23.0-macos-universal.dmg** and drag **2DCAD** to Applications (or unzip the .zip). It runs on Apple
    silicon and Intel Macs with macOS 11 or later.
 2. The first time, macOS blocks the app because it isn't signed. On **macOS 15 (Sequoia) and later**, right-click >
    Open no longer gets past this. Instead:
@@ -36,14 +36,19 @@ A free drafting app that opens and saves DWG and DXF. One app for Windows and ma
 - **DWG** opens and saves (versions R13 to 2018 read; R14 to 2018 written) through the free GNU LibreDWG library, which
   comes with the app (inside the Windows exe, inside 2DCAD.app on macOS).
 - **.2dcad** is the native drawing file. Older .lwd files from version 0.1 still open.
-- **DXF** opens and saves (R12 format, which every CAD program reads). Layers, colours, blocks and
-  linear, aligned, radius and diameter dimensions come through as real objects in both directions.
+- **DXF** opens and saves in 2018, 2000 and R12 format. Layers, colours, blocks, every kind of dimension (ordinate,
+  arc length and jogged too), pictures, wipeouts, multilines, closed splines, 3D faces and old-style polylines come
+  through as themselves in DXF 2018 and DWG (DXF 2000 has no arc length or jogged dimensions; R12 has none of the newer objects).
+- **Files that keep everything.** Objects 2DCAD doesn't show yet (3D solids and surfaces, PDF underlays, lights,
+  geometric tolerances, the hidden states of dynamic blocks, objects of other add-ons…) are carried through unchanged:
+  saving the drawing as DWG, DXF 2000 / 2018 or .2dcad writes them back. Pictures stay pictures: the desktop app reads
+  them from beside the drawing when it opens and writes them beside it when it saves (never over another file).
 - **SVG and PDF** export (A4 or A3, portrait or landscape), and Print.
 - Drag a file onto the drawing area to open it. On macOS, the first Save of a dropped file asks where to save it.
-- **Nothing is lost without a word.** When a DWG or DXF holds objects 2DCAD can't read yet (pictures, PDF underlays,
-  3D solids, objects from other programs…), the command line lists them when the file opens, and a save asks first,
-  naming each one. The same goes for 2DCAD objects a DWG or DXF can only hold in a plainer form (a picture becomes its
-  frame, a table plain lines and text, constraints are kept in .2dcad files only).
+- **Nothing is lost without a word.** The command line names the objects a file holds that 2DCAD keeps without showing
+  them. When something can't be kept (objects of other programs stored as proxies), or a 2DCAD object goes into a plainer
+  form (a table becomes plain lines and text, a multileader with text a block, constraints stay in .2dcad files only),
+  a save asks first, naming each one.
 - **Backups:** with ISAVEBAK on (the default), saving over a drawing first copies the old file beside it
   (plan.dwg → plan.bak, plan.2dcad → plan.2dcad.bak).
 - **Automatic save and recovery:** every open drawing with changes is kept every SAVETIME minutes (10 by default),
@@ -272,14 +277,14 @@ the Sheet Set Manager. A PDF underlay at scale 1 has the page's real size in mil
   clipping paths inside the PDF are ignored. PDF layers (PDFLAYERS) are not there. Underlays go to DXF and DWG as plain blocks.
 - Sheet sets cover the layouts of one drawing; sheet sets spanning several drawing files (.dst) are not there.
 - Xref clipping, layer states, Design Center and tool palettes.
-- DWG support has only been tested with LibreDWG itself, not yet with files saved back into AutoCAD.
-- Ordinate and arc-length dimensions from other programs open as a block. Ours are written to DXF / DWG as blocks too, and so are multilines, regions, wipeouts (their frame) and images (their frame: the picture itself stays in .2dcad files).
+- DWG support has only been tested with LibreDWG itself and an independent DXF checker (all 168 LibreDWG sample drawings open, save and open again with the same objects), not yet with files saved back into AutoCAD.
+- Tables and multileaders with text are written to DXF / DWG as blocks of lines and text (2DCAD reads its own back as tables and multileaders); regions as plain lines. Objects of other programs stored as proxies are not kept.
 - UCS is 2D only: typed coordinates, the coordinate display, the icon and ordinate datums follow it, but the grid, ortho and the view stay square to the World axes, and PLAN zooms to extents instead of turning the view.
 - No SPELL, no DIMBREAK. AutoLISP (.lsp) runs; VBA, .NET / ObjectARX and the ActiveX (vla-, vlax-, vlr-) functions do not.
 - MLEDIT crosses and tees turn the multilines into lines; corner joints, adding and deleting vertices keep them as multilines.
 - Region booleans work on straight-edged outlines (circles become fine polygons).
 - Only Layout1 is written to DXF files. Other layouts are kept in .2dcad files.
-- Ellipses and rounded polyline corners are kept as short straight segments. Splines keep their fit points and are written as SPLINE in R2000 DXF.
+- Ellipses and rounded polyline corners are kept as short straight segments. Splines, open and closed, keep their fit or control points and are written as SPLINE in DXF 2000 / 2018 and DWG.
 - FILLET works between lines and polylines, not between a line and an arc.
 
 ## Build from source

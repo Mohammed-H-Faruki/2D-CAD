@@ -40,7 +40,7 @@ function records(pairs) {
   const out = [];
   let cur = null;
   for (const p of pairs) {
-    if (p[0] === 0) { cur = { type: p[1].toUpperCase(), g: [] }; out.push(cur); }
+    if (p[0] === 0) { cur = { type: p[1].toUpperCase(), g: [] }; if (cur.type !== p[1]) cur.name = p[1]; out.push(cur); }
     else if (cur) cur.g.push(p);
   }
   return out;
@@ -622,6 +622,10 @@ function dimFromRecord(r) {
     const c = P(15), p1 = P(13), p2 = P(14), p3 = P(10);
     if (Math.hypot(p1[0] - c[0], p1[1] - c[1]) < eps || Math.hypot(p2[0] - c[0], p2[1] - c[1]) < eps || Math.hypot(p3[0] - c[0], p3[1] - c[1]) < eps) return null;
     Object.assign(e, { kind: 'angular', c, p1, p2, p3 });
+  } else if (t === 6) {
+    const p1 = P(13), p2 = P(14);
+    if (Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < eps) return null;
+    Object.assign(e, { kind: 'ordinate', p1, p2, axis: (gn(r, 70) & 64) ? 'x' : 'y', org: P(10) });
   } else if (t === 3 || t === 4) {
     const a = P(10), b = P(15);
     const c = t === 3 ? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] : a;
@@ -707,6 +711,140 @@ function layoutFromDxf(name, ents, info, layerByHandle) {
   return { name: (own && own.layout && own.layout.name) || name, paper, ents: ents.filter((e) => e.type !== '_viewport').map(move), viewports, _size: [PW, PH] };
 }
 
+// ---- pictures, wipeouts, multilines, tables and the newer dimensions (R2000+ objects read as 2DCAD objects)
+const P2 = (r, c) => [gn(r, c), gn(r, c + 10)];
+/** IMAGE / WIPEOUT clip boundary (group 14, pixel coordinates, y down from the top-left) → normalized 0..1 points (y up). */
+function clipNorm(r, w, h) {
+  const xs = gall(r, 14).map(Number), ys = gall(r, 24).map(Number);
+  let P = xs.map((x, k) => [(x + 0.5) / (w || 1), 1 - ((ys[k] || 0) + 0.5) / (h || 1)]);
+  if (gn(r, 71, 1) === 1 && P.length === 2) { const [a, b] = P; P = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]; }
+  if (P.length > 3 && Math.hypot(P[0][0] - P[P.length - 1][0], P[0][1] - P[P.length - 1][1]) < 1e-12) P.pop();
+  return P.length >= 3 ? P : null;
+}
+function imageFromRecord(r) {
+  const pw = gn(r, 13, 0), ph = gn(r, 23, 0);
+  if (!(pw > 0 && ph > 0)) return null;
+  const e = baseEnt(r, 'image');
+  const u = P2(r, 11), v = P2(r, 12);
+  Object.assign(e, { x: gn(r, 10), y: gn(r, 20), u: [u[0] * pw, u[1] * pw], v: [v[0] * ph, v[1] * ph], src: null, pw, ph, name: 'image' });
+  if (Math.abs(e.u[0] * e.v[1] - e.u[1] * e.v[0]) < 1e-300) return null;
+  e._def = String(gv(r, 340, '') || '').toUpperCase();
+  const fl = gn(r, 70, 3);
+  if (!(fl & 1)) e.show = false;
+  if (fl & 4) e.clipOn = gn(r, 280, 0) === 1;
+  const clip = clipNorm(r, pw, ph);
+  if (clip && gn(r, 280, 0) === 1 && !(clip.length === 4 && clip.every(([a, b]) => (Math.abs(a) < 1e-9 || Math.abs(a - 1) < 1e-9) && (Math.abs(b) < 1e-9 || Math.abs(b - 1) < 1e-9)))) { e.clip = clip; e.clipOn = true; }
+  else delete e.clipOn;
+  if (gn(r, 290, 0) === 1) e.clipInvert = true;
+  const br = gn(r, 281, 50), co = gn(r, 282, 50), fa = gn(r, 283, 0);
+  if (br !== 50) e.bright = br; if (co !== 50) e.contrast = co; if (fa > 0) e.fade = fa;
+  return e;
+}
+function wipeoutFromRecord(r) {
+  const o = [gn(r, 10), gn(r, 20)], u = P2(r, 11), v = P2(r, 12), w = gn(r, 13, 1) || 1, h = gn(r, 23, 1) || 1;
+  const C = clipNorm(r, w, h) || [[0, 0], [1, 0], [1, 1], [0, 1]];
+  const pts = C.map(([s, t]) => [o[0] + u[0] * w * s + v[0] * h * t, o[1] + u[1] * w * s + v[1] * h * t]);
+  if (pts.length < 3) return null;
+  const e = baseEnt(r, 'wipeout'); e.pts = pts; return e;
+}
+const ML_JUST = ['top', 'zero', 'bottom'];
+function mlineFromRecord(r) {
+  const g = r.g, pts = [];
+  for (let k = 0; k < g.length; k++) if (g[k][0] === 11) pts.push([parseFloat(g[k][1]) || 0, g[k + 1] && g[k + 1][0] === 21 ? parseFloat(g[k + 1][1]) || 0 : 0]);
+  if (pts.length < 2) return null;
+  const e = baseEnt(r, 'mline');
+  const fl = gn(r, 71, 1);
+  Object.assign(e, { pts, closed: (fl & 2) === 2, scale: gn(r, 40, 1), just: ML_JUST[gn(r, 70, 0)] || 'top' });
+  const st = gv(r, 2); if (st && String(st).toUpperCase() !== 'STANDARD') e.style = decodeText(st);
+  if (fl & 4) e.noStartCap = true;
+  if (fl & 8) e.noEndCap = true;
+  if (gv(r, 340) !== undefined) e._mls = String(gv(r, 340)).toUpperCase();
+  return e;
+}
+function mlStyleFromRecord(r) {
+  const name = decodeText(gv(r, 2, '') || '');
+  if (!name) return null;
+  const fl = gn(r, 70, 0), els = [];
+  let k = r.g.findIndex((q) => q[0] === 71);
+  for (k = k < 0 ? r.g.length : k + 1; k < r.g.length; k++) {
+    const [c, v] = r.g[k];
+    if (c === 49) els.push({ offset: parseFloat(v) || 0 });
+    else if (c === 62 && els.length) { const n = parseInt(v, 10); if (n >= 0 && n <= 255) els[els.length - 1].color = n; }
+    else if (c === 6 && els.length) { const lt = ltypeOf(v); if (lt && lt !== 'Continuous') els[els.length - 1].ltype = lt; }
+  }
+  const style = { desc: decodeText(gv(r, 3, '') || ''), elements: els.length ? els : [{ offset: 0.5 }, { offset: -0.5 }], caps: (fl & (16 | 256)) !== 0 };
+  if (fl & 1) { style.fill = true; const fc = gn(r, 62, 256); if (fc >= 1 && fc <= 255) style.fillColor = fc; }
+  if (fl & 2) style.miters = true;
+  const a1 = gn(r, 51, 90), a2 = gn(r, 52, 90); if (a1 !== 90) style.a1 = a1; if (a2 !== 90) style.a2 = a2;
+  if (fl & (32 | 64 | 512 | 1024)) style.flags = fl;
+  return { name, style };
+}
+function dimTextOf(r, e) {
+  const ov = gv(r, 1);
+  if (ov !== undefined && ov !== '' && ov !== '<>') e.text = ov === ' ' ? '' : mtextPlain(ov).replace(/\n/g, ' ');
+  if (gv(r, 3) !== undefined && styleIn(gv(r, 3)) !== AN.STD) e.style = styleIn(gv(r, 3));
+  return e;
+}
+function arcDimFromRecord(r) {
+  const c = P2(r, 15), p1 = P2(r, 13), p2 = P2(r, 14), p3 = P2(r, 10);
+  const rr = Math.hypot(p1[0] - c[0], p1[1] - c[1]);
+  if (!(rr > 0) || Math.hypot(p2[0] - c[0], p2[1] - c[1]) < 1e-12) return null;
+  const e = baseEnt(r, 'dim');
+  Object.assign(e, { kind: 'arclen', c, r: rr, a1: Math.atan2(p1[1] - c[1], p1[0] - c[0]), a2: Math.atan2(p2[1] - c[1], p2[0] - c[0]), p1, p2, p3 });
+  const k = r.g.findIndex((q) => q[0] === 100 && q[1] === 'AcDbArcDimension');
+  if (k >= 0 && gn({ g: r.g.slice(k) }, 70, 0) === 1) e.partial = true;
+  return dimTextOf(r, e);
+}
+function joggedDimFromRecord(r) {
+  const c = P2(r, 10), ov = P2(r, 13), pj = P2(r, 14), ch = P2(r, 15);
+  if (Math.hypot(ch[0] - c[0], ch[1] - c[1]) < 1e-12) return null;
+  const e = baseEnt(r, 'dim');
+  Object.assign(e, { kind: 'jogged', c, p1: ov, p2: ch, p3: gv(r, 11) !== undefined ? P2(r, 11) : ch.slice(), pj });
+  if (gv(r, 40) !== undefined) e.jogAngle = gn(r, 40);
+  return dimTextOf(r, e);
+}
+// ---- ACAD_TABLE: rows, columns, cell text and merges (the drawn *T block is made again on save)
+const TBL_ALIGN = { 1: 'TL', 2: 'TC', 3: 'TR', 4: 'ML', 5: 'MC', 6: 'MR', 7: 'BL', 8: 'BC', 9: 'BR' };
+function tableFromRecord(r, ctx) {
+  const k0 = r.g.findIndex((q) => q[0] === 100 && q[1] === 'AcDbTable');
+  if (k0 < 0) return null;
+  const g = r.g.slice(k0 + 1);
+  const T = { g };
+  const nr = gn(T, 91, 0), nc = gn(T, 92, 0);
+  const rows = gall(T, 141).map(Number).slice(0, nr), cols = gall(T, 142).map(Number).slice(0, nc);
+  if (!(nr > 0 && nc > 0) || rows.length !== nr || cols.length !== nc || nr * nc > 100000) return null;
+  // cells: each starts at a 171 (cell type); R2007+ keep the text in a CELL_VALUE run (302), older ones in 1/2/3
+  const starts = []; for (let k = 0; k < g.length; k++) if (g[k][0] === 171) starts.push(k);
+  if (starts.length < nr * nc) return null;
+  const cells = [], merges = [];
+  for (let rr = 0; rr < nr; rr++) cells.push(new Array(nc).fill(null));
+  for (let n = 0; n < nr * nc; n++) {
+    const a = starts[n], b = n + 1 < starts.length ? starts[n + 1] : g.length, C = g.slice(a, b);
+    const rr = Math.floor(n / nc), cc = n % nc;
+    const val = (code) => { const q = C.find((x) => x[0] === code); return q ? q[1] : undefined; };
+    let text = '';
+    const v302 = C.filter((x) => x[0] === 302);
+    if (v302.length) text = v302.map((x) => x[1]).join('');
+    else { let inVal = false; for (const [cd, v] of C) { if (cd === 301) inVal = true; if (cd === 304) inVal = false; if (!inVal && cd >= 1 && cd <= 3) text += v; } }
+    const cell = { text: mtextPlain(decodeText(text)) };
+    const al = parseInt(val(170), 10); if (TBL_ALIGN[al]) cell.align = TBL_ALIGN[al];
+    cells[rr][cc] = cell;
+    const merged = parseInt(val(173), 10) === 1, cw = parseInt(val(175), 10) || 1, chh = parseInt(val(176), 10) || 1;
+    if (merged && (cw > 1 || chh > 1)) merges.push([rr, cc, Math.min(chh, nr - rr), Math.min(cw, nc - cc)]);
+  }
+  const e = baseEnt(r, 'table');
+  const dir = [gn(T, 11, 1), gn(T, 21, 0)];
+  Object.assign(e, { x: gn(r, 10), y: gn(r, 20), rot: Math.atan2(dir[1], dir[0]) || 0, rows, cols, cells, merges });
+  e._ts = String(gv(T, 342, '') || '').toUpperCase();
+  (ctx.tables || (ctx.tables = [])).push(e);
+  return e;
+}
+function tableStyleFromRecord(r) {
+  const name = decodeText(gv(r, 3, '') || gv(r, 2, '') || '');
+  return name ? { name } : null;
+}
+
+const TABLE_OUT = false; // ACAD_TABLE writing (R2018)
 const NOT_OBJECTS = new Set(['SEQEND', 'VERTEX', 'ENDBLK', 'BLOCK', 'ENDSEC', 'SECTION', 'EOF']);
 // Convert records [i..] to entities. Returns { ents, next } consuming POLYLINE/VERTEX/SEQEND and INSERT/ATTRIB runs.
 function convert(recs, i, ctx, inBlock) {
@@ -716,9 +854,15 @@ function convert(recs, i, ctx, inBlock) {
   const ocsNeg = gn(r, 230, 1) < 0;
   const paper = gn(r, 67, 0) === 1 && !inBlock;
   const invisible = gn(r, 60, 0) === 1;
+  // invisible objects (the hidden states of a dynamic block, mostly) are carried through unchanged, not shown
+  if (invisible && r.type !== 'VIEWPORT' && !NOT_OBJECTS.has(r.type)) return carryRun(recs, i, ctx);
   switch (r.type) {
     case 'VIEWPORT': out.push(viewportFromRecord(r)); break;
-    case 'LINE': {
+    case 'IMAGE': { const e = imageFromRecord(r); if (e) { out.push(e); (ctx.images || (ctx.images = [])).push(e); break; } return carryRun(recs, i, ctx); }
+    case 'WIPEOUT': { const e = wipeoutFromRecord(r); if (e) { out.push(e); break; } return carryRun(recs, i, ctx); }
+    case 'MLINE': { const e = mlineFromRecord(r); if (e) { out.push(e); (ctx.mlines || (ctx.mlines = [])).push(e); break; } return carryRun(recs, i, ctx); }
+    case 'ACAD_TABLE': { const e = tableFromRecord(r, ctx); if (e) { out.push(e); break; } return carryRun(recs, i, ctx); }
+    case 'LINE': case '3DLINE': {
       const e = baseEnt(r, 'line');
       Object.assign(e, { x1: gn(r, 10), y1: gn(r, 20), x2: gn(r, 11), y2: gn(r, 21) });
       out.push(e); break;
@@ -759,14 +903,14 @@ function convert(recs, i, ctx, inBlock) {
           const vf = gn(v, 70);
           if (vf & 16) continue;          // spline frame control point
           if ((vf & 128) && !(vf & 64)) continue; // polyface face record
-          const vx = { x: gn(v, 10), y: gn(v, 20), b: gn(v, 42) };
+          const vx = { x: gn(v, 10), y: gn(v, 20), b: gn(v, 42), z: gn(v, 30) };
           if (gv(v, 40) !== undefined) vx.sw = gn(v, 40);
           if (gv(v, 41) !== undefined) vx.ew = gn(v, 41);
           verts.push(vx);
         } else break;
       }
       next = (j < recs.length && recs[j].type === 'SEQEND') ? j + 1 : j;
-      if (flags & (16 | 64)) break;        // meshes: skip
+      if (flags & (16 | 64)) return carryRun(recs, i, ctx, next); // 3D and polyface meshes: carried through unchanged
       if (ocsNeg) verts.forEach(p => { p.x = -p.x; p.b = -p.b; });
       const closed = (flags & 1) === 1;
       const xe = xdata2d(r), ell = xe && xe.findIndex((q) => q[0] === 1000 && q[1] === 'ELL');
@@ -774,7 +918,12 @@ function convert(recs, i, ctx, inBlock) {
         const v = xe.slice(ell + 1, ell + 8).map((q) => parseFloat(q[1]));
         if (v.length === 7 && v.every(isFinite)) { out.push(ellipseEnt(r, v[0], v[1], v[2], v[3], v[4], v[5], v[6], false)); break; }
       }
-      if (verts.length >= 2) { const e = baseEnt(r, 'polyline'); const f = polyFields(verts, closed, [gn(r, 40), gn(r, 41)]); e.pts = f.pts; e.closed = closed; if (f.cw) e.cw = f.cw; if (f.widths) e.widths = f.widths; out.push(e); }
+      if (verts.length >= 2) {
+        const e = baseEnt(r, 'polyline'); const f = polyFields(verts, closed, [gn(r, 40), gn(r, 41)]); e.pts = f.pts; e.closed = closed; if (f.cw) e.cw = f.cw; if (f.widths) e.widths = f.widths;
+        if ((flags & 8) && e.pts.length === verts.length) e.z = verts.map((q) => q.z); // 3D polyline: heights kept for the save
+        else if (!(flags & 8) && e.pts.length === verts.length) e.heavy = true; // an old-style 2D polyline: saved as one again
+        out.push(e);
+      } else return carryRun(recs, i, ctx, next); // too few vertices to show: kept as it was
       break;
     }
     case 'ATTDEF': out.push(attdefEnt(r)); break;
@@ -782,6 +931,7 @@ function convert(recs, i, ctx, inBlock) {
       if (r.type === 'ATTRIB' && (gn(r, 70) & 1)) break; // invisible attribute
       const e = textEnt(r);
       if (e.text.trim() !== '') out.push(e);
+      else return carryRun(recs, i, ctx); // a blank text is kept as it was
       break;
     }
     case 'MTEXT': { const e = mtextEnt(r); if (e) out.push(e); break; }
@@ -819,7 +969,7 @@ function convert(recs, i, ctx, inBlock) {
     }
     case 'DIMENSION': case 'ARC_DIMENSION': case 'LARGE_RADIAL_DIMENSION': {
       const bname = gv(r, 2);
-      const e = r.type === 'DIMENSION' ? dimFromRecord(r) : null;
+      const e = r.type === 'DIMENSION' ? dimFromRecord(r) : r.type === 'ARC_DIMENSION' ? arcDimFromRecord(r) : joggedDimFromRecord(r);
       if (e) {
         if (bname) ctx.dimBlocks.add(bname);
         out.push(e);
@@ -846,9 +996,14 @@ function convert(recs, i, ctx, inBlock) {
       const res = splinePts(r);
       if (res && res.pts.length >= 2) {
         const e = baseEnt(r, 'polyline'); e.pts = res.pts; e.closed = res.closed;
-        const cx = gall(r, 10).map(Number), cy = gall(r, 20).map(Number), deg = gn(r, 71, 3), knots = gall(r, 40).map(Number);
-        if (!res.closed && cx.length >= 2 && knots.length === cx.length + deg + 1) e.spline = { cv: true, ctrl: cx.map((x, k) => [x, cy[k] || 0]), knots, deg, np: res.pts.length };
-        if (e.spline && !splineValid(e)) delete e.spline;
+        const cx = gall(r, 10).map(Number), cy = gall(r, 20).map(Number), deg = gn(r, 71, 3), knots = gall(r, 40).map(Number), wts = gall(r, 41).map(Number);
+        const shut = closed || (gn(r, 70) & 2) === 2;
+        if (cx.length >= 2 && knots.length === cx.length + deg + 1) {
+          e.spline = { cv: true, ctrl: cx.map((x, k) => [x, cy[k] || 0]), knots, deg, np: res.pts.length };
+          if (wts.length === cx.length && wts.some((v) => Math.abs(v - 1) > 1e-12)) e.spline.w = wts;
+          if (shut) { e.closed = true; e.spline.closed = true; e.spline.flags = gn(r, 70) & 3; }
+        }
+        if (e.spline && !splineValid(e)) { delete e.spline; e.closed = res.closed; }
         out.push(e);
       }
       break;
@@ -863,13 +1018,19 @@ function convert(recs, i, ctx, inBlock) {
       Object.assign(e, { x: gn(r, 10), y: gn(r, 20), dx: dx / L, dy: dy / L }); out.push(e); break;
     }
     case 'SOLID': case 'TRACE': case '3DFACE': {
+      if (r.type === '3DFACE' && [30, 31, 32, 33].some((c) => Math.abs(gn(r, c, 0)) > 1e-12)) return carryRun(recs, i, ctx); // a face off the plan: kept, not shown
       const p = [[gn(r, 10), gn(r, 20)], [gn(r, 11), gn(r, 21)], [gn(r, 13), gn(r, 23)], [gn(r, 12), gn(r, 22)]];
       const pts = r.type === '3DFACE' ? [p[0], p[1], p[3], p[2]] : p;
       const uniq = pts.filter((q, k) => k === 0 || Math.hypot(q[0] - pts[k - 1][0], q[1] - pts[k - 1][1]) > 1e-12);
       if (uniq.length > 2 && Math.hypot(uniq[0][0] - uniq[uniq.length - 1][0], uniq[0][1] - uniq[uniq.length - 1][1]) < 1e-12) uniq.pop();
       if (ocsNeg && r.type !== '3DFACE') uniq.forEach(q => { q[0] = -q[0]; });
       if (r.type === 'SOLID' && uniq.length >= 3) { const e = baseEnt(r, 'solid'); e.pts = uniq; out.push(e); } // a filled 2D solid stays one
-      else if (uniq.length >= 2) { const e = baseEnt(r, 'polyline'); e.pts = uniq; e.closed = uniq.length > 2; out.push(e); }
+      else if (uniq.length >= 2) {
+        const e = baseEnt(r, 'polyline'); e.pts = uniq; e.closed = uniq.length > 2;
+        if (r.type === '3DFACE' && uniq.length >= 3) { e.face3d = true; if (gn(r, 70, 0)) e.edges = gn(r, 70, 0) & 15; } // saved as a 3D face again
+        if (r.type === 'TRACE' && uniq.length >= 3) e.trace = true;
+        out.push(e);
+      }
       break;
     }
     case 'LEADER': {
@@ -878,28 +1039,50 @@ function convert(recs, i, ctx, inBlock) {
         const e = baseEnt(r, 'mleader'); e.pts = xs.map((x, k) => [x, ys[k] || 0]); e.text = '';
         if (gv(r, 71) !== undefined && gn(r, 71) === 0) e.arrowType = 'none';
         e._ldr = gv(r, 3) !== undefined ? styleIn(gv(r, 3)) : AN.STD;
+        e.leader = true; // a plain LEADER: saved as one again while it has no text
+        if (e._ldr !== AN.STD) e.dimstyle = e._ldr;
+        if (gn(r, 72, 0) === 1) e.curved = true;
         out.push(e);
       }
       break;
     }
-    default: // 3D objects, images, underlays, ... not read: counted, so the app can say what a save would lose
-      if (ctx && r.type && !NOT_OBJECTS.has(r.type)) { ctx.dropped = ctx.dropped || {}; ctx.dropped[r.type] = (ctx.dropped[r.type] || 0) + 1; }
+    case 'ACAD_PROXY_ENTITY': // its data holds handles and class numbers of the file it came from: not kept
+      if (ctx) { ctx.dropped = ctx.dropped || {}; ctx.dropped[r.type] = (ctx.dropped[r.type] || 0) + 1; }
+      break;
+    default: // 3D objects, underlays, ...: not shown, carried through unchanged where the format allows
+      if (ctx && r.type && !NOT_OBJECTS.has(r.type)) return carryRun(recs, i, ctx);
       break;
   }
   if (paper) for (const e of out) e._paper = true;
   return { ents: invisible && r.type !== 'VIEWPORT' ? [] : out, next };
 }
 
+/**
+ * An object 2DCAD doesn't show (records i..next-1: the object and its VERTEX / ATTRIB / SEQEND run), kept as it was
+ * read so a save can write it back: { t: type, g: groups, sub: [{ t, g }] }. Counted in ctx.kept by type.
+ */
+function carryRun(recs, i, ctx, next) {
+  const r = recs[i];
+  let j = next != null ? next : i + 1;
+  if (next == null && (r.type === 'POLYLINE' || (r.type === 'INSERT' && gn(r, 66) === 1))) { while (j < recs.length && (recs[j].type === 'VERTEX' || recs[j].type === 'ATTRIB')) j++; if (j < recs.length && recs[j].type === 'SEQEND') j++; }
+  const raw = { t: r.name || r.type, g: r.g.map((p) => [p[0], p[1]]) };
+  if (ctx && ctx.classes && ctx.classes.has(r.type)) raw.cls = ctx.classes.get(r.type).slice();
+  if (j > i + 1) raw.sub = recs.slice(i + 1, j).map((q) => ({ t: q.name || q.type, g: q.g.map((p) => [p[0], p[1]]) }));
+  if (ctx) { const k = gn(r, 60, 0) === 1 ? '_hidden' : r.type; ctx.kept = ctx.kept || {}; ctx.kept[k] = (ctx.kept[k] || 0) + 1; }
+  return { ents: [], next: j, carry: [raw] };
+}
+
 function convertRun(recs, i, end, ctx, inBlock) {
-  const ents = [];
+  const ents = [], carry = [];
   while (i < end) {
     const t = recs[i].type;
     if (t === 'ENDSEC' || t === 'ENDBLK' || t === 'EOF') break;
     const res = convert(recs, i, ctx, inBlock);
     ents.push(...res.ents);
+    if (res.carry) carry.push(...res.carry);
     i = res.next;
   }
-  return { ents, next: i };
+  return { ents, next: i, carry };
 }
 
 // font file / family -> style font ('sans' | 'serif' | 'mono' | family name)
@@ -958,6 +1141,7 @@ export function parseDXF(text) {
   doc.linetypes = { Continuous: { ...DEFAULT_LINETYPES.Continuous, pattern: [] } };
   const layerMap = new Map();
   const layerByHandle = {}, paperBlocks = {}, layoutObjs = [], paperEntsTop = [], dictNames = new Map(), groupRecs = [];
+  const modelCarry = [], paperCarry = {}, paperCarryTop = [], imageDefs = new Map(), mlsByHandle = {}, tableStyles = new Map();
   let plimmin = null;
   let section = null, table = null;
   let clayer = null;
@@ -992,6 +1176,11 @@ export function parseDXF(text) {
     }
     if (r.type === 'ENDSEC') { section = null; table = null; i++; continue; }
     if (r.type === 'EOF') break;
+    if (section === 'CLASSES' && r.type === 'CLASS') {
+      const n = String(gv(r, 1, '') || '').toUpperCase();
+      if (n) (ctx.classes || (ctx.classes = new Map())).set(n, [n, String(gv(r, 2, '') || ''), String(gv(r, 3, '') || ''), gn(r, 90, 0), gn(r, 281, 0)]);
+      i++; continue;
+    }
     if (section === 'TABLES') {
       if (r.type === 'TABLE') table = (gv(r, 2, '') || '').toUpperCase();
       else if (r.type === 'ENDTAB') table = null;
@@ -1062,16 +1251,18 @@ export function parseDXF(text) {
       i = run.next;
       if (i < recs.length && recs[i].type === 'ENDBLK') i++;
       const lname = name.toLowerCase();
-      if (lname.startsWith('*paper_space') || lname.startsWith('$paper_space')) { paperBlocks[lname] = run.ents; continue; }
-      if (lname.startsWith('*model_space') || lname.startsWith('$model_space')) continue;
+      if (lname.startsWith('*paper_space') || lname.startsWith('$paper_space')) { paperBlocks[lname] = run.ents; if (run.carry.length) paperCarry[lname] = run.carry; continue; }
+      if (lname.startsWith('*model_space') || lname.startsWith('$model_space')) { if (run.carry.length) modelCarry.push(...run.carry); continue; }
       if (!name) continue;
       doc.blocks[name] = { base: [gn(r, 10), gn(r, 20)], ents: (flags & 4) ? [] : run.ents };
+      if (run.carry.length && !(flags & 4)) doc.blocks[name].carry = run.carry;
       if (flags & 4) doc.blocks[name].xref = { path: decodeText(gv(r, 1, '') || ''), loaded: false }; // listed for Reload
       continue;
     }
     if (section === 'ENTITIES') {
       const run = convertRun(recs, i, recs.length, ctx, false);
       for (const e of run.ents) (e._paper || e.type === '_viewport' ? paperEntsTop : doc.ents).push(e);
+      for (const c of run.carry) (gn({ g: c.g }, 67, 0) === 1 ? paperCarryTop : modelCarry).push(c);
       i = run.next === i ? i + 1 : run.next;
       continue;
     }
@@ -1079,6 +1270,9 @@ export function parseDXF(text) {
       let name = null;
       for (const [cc, vv] of r.g) { if (cc === 3) name = decodeText(String(vv)); else if ((cc === 350 || cc === 360) && name != null) { dictNames.set(String(vv).toUpperCase(), name); name = null; } }
     }
+    if (section === 'OBJECTS' && r.type === 'IMAGEDEF') imageDefs.set(String(gv(r, 5, '')).toUpperCase(), { file: decodeText(gv(r, 1, '') || ''), pw: gn(r, 10, 0), ph: gn(r, 20, 0) });
+    if (section === 'OBJECTS' && r.type === 'MLINESTYLE') { const m = mlStyleFromRecord(r); if (m) { (doc.mlstyles || (doc.mlstyles = {}))[m.name] = m.style; mlsByHandle[String(gv(r, 5, '')).toUpperCase()] = m.name; } }
+    if (section === 'OBJECTS' && r.type === 'TABLESTYLE') { const t = tableStyleFromRecord(r); if (t) tableStyles.set(String(gv(r, 5, '')).toUpperCase(), t); }
     if (section === 'OBJECTS' && r.type === 'GROUP') {
       groupRecs.push({ h: String(gv(r, 5, '')).toUpperCase(), desc: decodeText(gv(r, 300, '') || ''), unnamed: gn(r, 70, 0) === 1, sel: gn(r, 71, 1) !== 0, members: gall(r, 340).map((v) => String(v).toUpperCase()) });
     }
@@ -1103,10 +1297,16 @@ export function parseDXF(text) {
         const bn = String(handles.block[lo.block] || '').toLowerCase();
         const active = bn === '*paper_space' || (!bn && !layouts.length);
         const ents = active ? [...(paperBlocks['*paper_space'] || []), ...paperEntsTop] : (paperBlocks[bn] || []);
-        layouts.push(layoutFromDxf(lo.name, ents, { ...lo, inactive: !active }, layerByHandle));
+        const L = layoutFromDxf(lo.name, ents, { ...lo, inactive: !active }, layerByHandle);
+        const cc = active ? [...(paperCarry['*paper_space'] || []), ...paperCarryTop] : (paperCarry[bn] || []);
+        if (cc.length) L.carry = cc;
+        layouts.push(L);
       }
     } else if (paperEntsTop.length || Object.values(paperBlocks).some((l) => l.length)) {
-      layouts.push(layoutFromDxf('Layout1', [...(paperBlocks['*paper_space'] || []), ...paperEntsTop], plimmin ? { limmin: plimmin } : null, layerByHandle));
+      const L = layoutFromDxf('Layout1', [...(paperBlocks['*paper_space'] || []), ...paperEntsTop], plimmin ? { limmin: plimmin } : null, layerByHandle);
+      const cc = [...(paperCarry['*paper_space'] || []), ...paperCarryTop];
+      if (cc.length) L.carry = cc;
+      layouts.push(L);
     }
     if (layouts.length) {
       const names = new Set();
@@ -1179,7 +1379,18 @@ export function parseDXF(text) {
   for (const L of doc.layouts || []) tidy(L.ents);
   for (const b of Object.values(doc.blocks)) tidy(b.ents);
   if (doc.textStyles && !AN.findKey(doc.textStyles, AN.STD)) doc.textStyles = { [AN.STD]: { ...AN.TEXTSTYLE_DEFAULT }, ...doc.textStyles };
-  if (ctx.dropped) doc.dropped = ctx.dropped; // { IMAGE: 2, PDFUNDERLAY: 1, ... } objects that were not read
+  if (modelCarry.length) doc.carry = modelCarry;
+  // pictures: the file each IMAGEDEF names (the app loads it from beside the drawing)
+  for (const e of ctx.images || []) {
+    const d = imageDefs.get(e._def); delete e._def;
+    if (d && d.file) { e.file = d.file; e.name = d.file.replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '') || 'image'; }
+    if (d && !(e.pw > 0) && d.pw > 0) { e.pw = d.pw; e.ph = d.ph; }
+  }
+  if (Object.keys(mlsByHandle).length) for (const e of ctx.mlines || []) { if (e._mls && mlsByHandle[e._mls] && !e.style && mlsByHandle[e._mls].toUpperCase() !== 'STANDARD') e.style = mlsByHandle[e._mls]; delete e._mls; }
+  else for (const e of ctx.mlines || []) delete e._mls;
+  for (const e of ctx.tables || []) { const ts = e._ts && tableStyles.get(e._ts); delete e._ts; if (ts && ts.name && ts.name.toUpperCase() !== 'STANDARD') e.style = ts.name; }
+  if (ctx.dropped) doc.dropped = ctx.dropped; // { TYPE: n } objects that were not read and could not be kept
+  if (ctx.kept) doc.kept = ctx.kept; // { TYPE: n } objects not shown but carried through to the next save (DXF 2000+ / DWG)
   return doc;
 }
 
@@ -1247,6 +1458,28 @@ function dimDefPoints(e, g) {
     out.d10 = p3.slice(); out.d13 = p1.slice(); out.d14 = p2.slice(); out.d15 = (e.c || p1).slice();
     const t = g && g.text;
     out.d11 = t ? [t.x, t.y] : p3.slice();
+    return out;
+  }
+  const tpt = () => { const t = g && g.text; return t ? [t.x, t.y] : p3.slice(); };
+  if (e.kind === 'ordinate') {
+    out.type = 6 | (e.axis === 'y' ? 0 : 64);
+    out.d10 = (e.org || [0, 0]).slice(); out.d13 = p1.slice(); out.d14 = p2.slice(); out.d11 = tpt();
+    return out;
+  }
+  if (e.kind === 'arclen') {
+    out.type = 5; out.ent = 'ARC_DIMENSION';
+    const c = e.c || p1, r = e.r ?? Math.hypot(p1[0] - c[0], p1[1] - c[1]);
+    const a1 = e.a1 ?? 0, a2 = e.a2 ?? Math.PI / 2;
+    out.d10 = p3.slice(); out.d13 = [c[0] + r * Math.cos(a1), c[1] + r * Math.sin(a1)]; out.d14 = [c[0] + r * Math.cos(a2), c[1] + r * Math.sin(a2)];
+    out.d15 = c.slice(); out.a1 = a1; out.a2 = a2; out.d11 = tpt();
+    return out;
+  }
+  if (e.kind === 'jogged') {
+    out.type = 9; out.ent = 'LARGE_RADIAL_DIMENSION';
+    const c = e.c || p1, o = e.p1 || c, L = Math.hypot(p2[0] - c[0], p2[1] - c[1]) || 1, u = [(p2[0] - c[0]) / L, (p2[1] - c[1]) / L];
+    const t1 = (o[0] - c[0]) * u[0] + (o[1] - c[1]) * u[1];
+    out.d10 = c.slice(); out.d13 = o.slice(); out.d14 = e.pj ? e.pj.slice() : [c[0] + u[0] * (t1 + L) / 2, c[1] + u[1] * (t1 + L) / 2];
+    out.d15 = p2.slice(); out.d11 = tpt(); out.jog = e.jogAngle ?? Math.PI / 4;
     return out;
   }
   if (e.kind === 'radius' || e.kind === 'diameter') {
@@ -1345,10 +1578,13 @@ const LUNIT_OUT = { scientific: 1, decimal: 2, engineering: 3, architectural: 4,
  * Objects the DXF writers have no entity for, turned into ones they do: tables become an anonymous *T block
  * of lines and text inserted at 0,0; construction lines (R12 only) become lines cut to the drawing extents.
  */
-function lowerForDXF(doc, r2000) {
+function lowerForDXF(doc, r2000, keep = null) {
   const lists = [doc.ents || [], ...(doc.layouts || []).map((l) => (l && l.ents) || []), ...Object.values(doc.blocks || {}).map((b) => b.ents || [])];
-  const LOW9 = new Set(['mline', 'region', 'wipeout', 'image']), DIM9 = new Set(['ordinate', 'arclen', 'jogged']);
-  if (!lists.some((l) => l.some((e) => e && (e.type === 'table' || LOW9.has(e.type) || (e.type === 'dim' && DIM9.has(e.kind)) || (!r2000 && (e.type === 'xline' || e.type === 'ray')))))) return doc;
+  // keep: the object types (and 'dim:<kind>') the target writes as themselves
+  const K = keep || new Set();
+  const LOW9 = new Set(['mline', 'region', 'wipeout', 'image'].filter((t) => !K.has(t))), DIM9 = new Set(['ordinate', 'arclen', 'jogged'].filter((k) => !K.has('dim:' + k)));
+  const lowTable = !K.has('table');
+  if (!lists.some((l) => l.some((e) => e && ((lowTable && e.type === 'table') || LOW9.has(e.type) || (e.type === 'dim' && DIM9.has(e.kind)) || (!r2000 && (e.type === 'xline' || e.type === 'ray')))))) return doc;
   const blocks = { ...(doc.blocks || {}) };
   let t = 1;
   let ext = null;
@@ -1364,7 +1600,7 @@ function lowerForDXF(doc, r2000) {
     if (!e) return e;
     // round 9 objects R12 / R2000 have no plain entity for: kept as an anonymous block of what they draw
     // (multilines → polylines, regions → lines, wipeout / image → their frame, the newer dimensions → exploded)
-    if (LOW9.has(e.type) || (e.type === 'dim' && DIM9.has(e.kind)) || e.type === 'table') {
+    if (LOW9.has(e.type) || (e.type === 'dim' && DIM9.has(e.kind)) || (lowTable && e.type === 'table')) {
       while (blocks['*T' + t]) t++;
       const name = '*T' + t++;
       let kids = [];
@@ -1392,11 +1628,49 @@ function lowerForDXF(doc, r2000) {
   return out;
 }
 
-function writeDXF2000(doc) {
-  doc = lowerForDXF(canonical(doc), true);
+/**
+ * opts.ver: 'R2000' (AC1015, default) or 'R2018' (AC1032). opts.dwg: the text goes to the DWG converter, which takes the
+ * newer dimensions in any DXF version. Pictures, wipeouts, multilines and ordinate dimensions are written as themselves
+ * in both; arc length and jogged dimensions where the target holds them; objects read but not shown (doc.carry,
+ * layout.carry, block.carry) are written back as they were read, with new handles.
+ */
+/**
+ * A closed cubic B-spline through the fit points of a closed spline (uniform, periodic: the first three control points
+ * repeat at the end), for the SPLINE entity, which needs control points.
+ */
+function periodicFromFit(sp) {
+  const F = sp.fit.map((q) => [q[0], q[1]]);
+  if (F.length > 3 && Math.hypot(F[0][0] - F[F.length - 1][0], F[0][1] - F[F.length - 1][1]) < 1e-12) F.pop();
+  const m = F.length;
+  if (m < 3) return null;
+  // (P[i-1] + 4 P[i] + P[i+1]) / 6 = F[i], cyclic: solved by Gauss-Seidel (the system is strongly diagonal)
+  const P = F.map((q) => q.slice());
+  for (let it = 0; it < 200; it++) {
+    let d = 0;
+    for (let i = 0; i < m; i++) {
+      const a = P[(i + m - 1) % m], b = P[(i + 1) % m];
+      const nx = (6 * F[i][0] - a[0] - b[0]) / 4, ny = (6 * F[i][1] - a[1] - b[1]) / 4;
+      d = Math.max(d, Math.abs(nx - P[i][0]), Math.abs(ny - P[i][1]));
+      P[i] = [nx, ny];
+    }
+    if (d < 1e-12 * (1 + Math.abs(F[0][0]) + Math.abs(F[0][1]))) break;
+  }
+  const ctrl = [...P, P[0], P[1], P[2]], knots = [];
+  for (let k = 0; k < ctrl.length + 4; k++) knots.push(k);
+  return { ctrl, knots, deg: 3, closed: true, flags: 3, fit: F, cv: false };
+}
+
+function writeDXF2000(doc, opts = {}) {
+  const V18 = String(opts.ver || '').toUpperCase() === 'R2018';
+  const keep = new Set(['image', 'wipeout', 'mline', 'dim:ordinate']);
+  if (V18 || opts.dwg) { keep.add('dim:arclen'); keep.add('dim:jogged'); }
+  if (V18 && !opts.dwg && TABLE_OUT) keep.add('table');
+  doc = lowerForDXF(canonical(doc), true, keep);
   const layouts = Array.isArray(doc.layouts) ? doc.layouts.filter(Boolean) : [];
   let cur = [];
-  const w = (c, v) => { cur.push(String(c).padStart(3, ' '), String(v)); };
+  // DXF 2000 is read in the file's code page (ANSI_1252): anything else goes in as \U+XXXX; DXF 2018 is UTF-8
+  const ascii = (v) => (/[^\x00-\x7e]/.test(v) ? v.replace(/[^\x00-\x7e]/gu, (ch) => { const c = ch.codePointAt(0); return c <= 0xffff ? '\\U+' + c.toString(16).toUpperCase().padStart(4, '0') : '?'; }) : v);
+  const w = V18 ? (c, v) => { cur.push(String(c).padStart(3, ' '), String(v)); } : (c, v) => { cur.push(String(c).padStart(3, ' '), ascii(String(v))); };
   let hseq = 0x20;
   const H = () => (hseq++).toString(16).toUpperCase();
   const layerName = makeNamer2000(false);
@@ -1410,6 +1684,18 @@ function writeDXF2000(doc) {
   if (!seen.has('0')) { layers.unshift({ name: '0', color: 7, visible: true, locked: false }); seen.add('0'); }
   eachEnt(e => { for (const n of [e.layer || '0', ...(Array.isArray(e.attribs) ? e.attribs.map(a => a.layer).filter(Boolean) : [])]) if (!seen.has(n)) { seen.add(n); layers.push({ name: n, color: 7, visible: true, locked: false }); } });
   layouts.forEach(L => (L.viewports || []).forEach(v => { const n = v.layer || '0'; if (!seen.has(n)) { seen.add(n); layers.push({ name: n, color: 7, visible: true, locked: false }); } }));
+  // objects carried through unread: their layers, applications and classes must be in the file too
+  const carries = [doc.carry || [], ...layouts.map((L) => L.carry || []), ...Object.values(doc.blocks || {}).map((b) => (b && b.carry) || [])];
+  const carryApps = new Set(), carryTs = new Set(), carryDs = new Set();
+  const eachRaw = (fn) => carries.forEach((list) => list.forEach((rw) => { if (rw && rw.t && Array.isArray(rw.g)) { fn(rw); (rw.sub || []).forEach(fn); } }));
+  eachRaw((rw) => {
+    for (const [c, v] of rw.g) {
+      if (c === 8) { const n = decodeText(v); if (n && !seen.has(n)) { seen.add(n); layers.push({ name: n, color: 7, visible: true, locked: false }); } }
+      else if (c === 1001) carryApps.add(String(v));
+      else if (c === 7) carryTs.add(styleIn(v));
+      else if (c === 3 && /DIMENSION|TOLERANCE|LEADER/.test(rw.t)) carryDs.add(styleIn(v));
+    }
+  });
   const dimList = [];
   eachEnt(e => { if (e.type === 'dim' && e.p1 && e.p2) dimList.push(e); });
   if (dimList.length && !layers.some(l => String(l.name).toUpperCase() === 'DEFPOINTS')) layers.push({ name: 'Defpoints', color: 7, visible: true, locked: false, noplot: true });
@@ -1450,9 +1736,12 @@ function writeDXF2000(doc) {
   eachEnt(e => {
     if (e.type === 'text' || e.type === 'mtext' || e.type === 'mleader') addTs(e.style);
     if (e.type === 'dim') addDs(e.style);
+    if (e.type === 'mleader' && e.leader && e.dimstyle) addDs(e.dimstyle);
   });
   if (doc.ctextstyle) addTs(doc.ctextstyle);
   if (doc.cdimstyle) addDs(doc.cdimstyle);
+  for (const n of carryTs) if (AN.findKey(doc.textStyles || {}, n)) addTs(n);
+  for (const n of carryDs) if (AN.findKey(doc.dimStyles || {}, n)) addDs(n);
   for (const n of dsList) addTs(AN.dimStyleOf(doc, { style: n }).txsty);
   tsList.forEach(tsOut); dsList.forEach(dsOut);
   const tsH = new Map(tsList.map(n => [tsOut(n).toUpperCase(), H()]));
@@ -1490,12 +1779,40 @@ function writeDXF2000(doc) {
   const annInfo = new Map();
   let uSeq = 1;
   eachEnt(e => {
-    if (e.type !== 'mleader') return;
+    if (e.type !== 'mleader' || (e.leader && !String(e.text ?? '').trim() && (e.pts || []).length >= 2)) return;
     while (blockName.used.has('*U' + uSeq)) uSeq++;
     annInfo.set(e, addRec('*U' + uSeq, { ann: e }));
   });
   const blocks = doc.blocks || {};
   for (const [name, b] of Object.entries(blocks)) { const r = addRec(blockName(name), { user: b }); r.name = blockName(name); }
+
+  // pictures: one IMAGEDEF per file; the file names go to LAST_IMAGES so the app can write the pictures beside the drawing
+  const imgOf = new Map(), imgDefs = new Map(), imgFiles = [];
+  {
+    eachEnt((e) => {
+      if (e.type !== 'image') return;
+      let file = (opts.imageFile && opts.imageFile(e)) || (e.file ? String(e.file) : '');
+      if (!file) {
+        const ext = /^data:image\/jpe?g/i.test(String(e.src || '')) ? '.jpg' : '.png';
+        const stem = String(e.name || 'image').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 60) || 'image';
+        let n = stem + ext, k = 2;
+        while (imgDefs.has(n.toLowerCase()) && imgDefs.get(n.toLowerCase()).src !== (e.src || null)) n = `${stem}-${k++}${ext}`;
+        file = n;
+      }
+      let d = imgDefs.get(file.toLowerCase());
+      if (!d) { d = { h: H(), file, pw: e.pw > 0 ? e.pw : 1, ph: e.ph > 0 ? e.ph : 1, users: [], rh: [], src: e.src || null }; imgDefs.set(file.toLowerCase(), d); imgFiles.push({ file, src: e.src || null, read: !!e.file }); }
+      imgOf.set(e, d);
+    });
+  }
+  let usesWipeout = false;
+  // multiline styles: Standard plus the drawing's own
+  const mlsName = makeNamer2000(false); mlsName('Standard');
+  const mlsList = [['Standard', null]];
+  for (const [n, st] of Object.entries(doc.mlstyles || {})) if (String(n).toUpperCase() !== 'STANDARD') { mlsList.push([mlsName(n), st]); }
+  const mlsOut = (n) => (!n || String(n).toUpperCase() === 'STANDARD' ? 'Standard' : mlsName(n));
+  const mlsH = new Map([['STANDARD', O.mlsStd]]);
+  for (const [n] of mlsList.slice(1)) mlsH.set(n.toUpperCase(), H());
+  const mlsHandle = (n) => mlsH.get(mlsOut(n).toUpperCase()) || mlsH.get('STANDARD');
   const brecOf = name => brecs.find(r => r.user && r.name === blockName(name));
 
   // extents
@@ -1529,6 +1846,7 @@ function writeDXF2000(doc) {
     if (e.ltscale > 0 && Math.abs(e.ltscale - 1) > 1e-12) w(48, num(e.ltscale));
     if (e.transp > 0) w(440, transpToDxf(e.transp));
     if (sub) w(100, sub);
+    return hh;
   };
   const headIn = (owner, paper) => (type, col, sub) => {
     w(0, type); w(5, H()); w(330, owner); w(100, 'AcDbEntity'); if (paper) w(67, 1); w(8, '0'); w(62, col >= 0 && col <= 255 ? col : 0);
@@ -1632,14 +1950,47 @@ function writeDXF2000(doc) {
       case 'polyline': {
         const pts = (e.pts || []).filter(p => p && isFinite(p[0]) && isFinite(p[1]));
         if (pts.length < 2) break;
-        const sp = splineValid(e) && e.spline.ctrl && e.spline.knots ? e.spline : null;
-        if (sp && !sp.closed) {
+        const flat = !pts.some((q) => q[2]) && !e.widths && !(e.cw > 0);
+        if ((e.face3d || e.trace) && e.closed && flat && pts.length >= 3 && pts.length <= 4) { // a 3D face or a trace read from the file
+          const q = pts.length === 3 ? [...pts, pts[2]] : pts;
+          if (e.face3d) { common('3DFACE', e, owner, paper, 'AcDbFace'); P3(10, q[0]); P3(11, q[1]); P3(12, q[2]); P3(13, q[3]); if (e.edges) w(70, e.edges & 15); }
+          else { const c = solidCorners(pts); common('TRACE', e, owner, paper, 'AcDbTrace'); P3(10, c[0]); P3(11, c[1]); P3(12, c[2]); P3(13, c[3]); }
+          break;
+        }
+        if (Array.isArray(e.z) && e.z.length === pts.length && flat) { // a 3D polyline: its heights back
+          const ph = common('POLYLINE', e, owner, paper, 'AcDb3dPolyline'); w(66, 1); P3(10, [0, 0]); w(70, 8 | (e.closed ? 1 : 0));
+          pts.forEach((q, i) => {
+            w(0, 'VERTEX'); w(5, H()); w(330, ph); w(100, 'AcDbEntity'); if (paper) w(67, 1); w(8, layerName(e.layer || '0')); w(100, 'AcDbVertex'); w(100, 'AcDb3dPolylineVertex');
+            w(10, num(q[0])); w(20, num(q[1])); w(30, num(+e.z[i] || 0)); w(70, 32);
+          });
+          w(0, 'SEQEND'); w(5, H()); w(330, ph); w(100, 'AcDbEntity'); if (paper) w(67, 1); w(8, layerName(e.layer || '0'));
+          break;
+        }
+        if (e.heavy && !e.spline) { // old-style 2D polyline (POLYLINE + VERTEX), as it was read
+          const WW = Array.isArray(e.widths) ? e.widths : null;
+          const ph = common('POLYLINE', e, owner, paper, 'AcDb2dPolyline'); w(66, 1); P3(10, [0, 0]); w(70, (e.closed ? 1 : 0) | (e.plinegen ? 128 : 0));
+          if (!WW && e.cw > 0) { w(40, num(e.cw)); w(41, num(e.cw)); }
+          pts.forEach((q, i) => {
+            w(0, 'VERTEX'); w(5, H()); w(330, ph); w(100, 'AcDbEntity'); if (paper) w(67, 1); w(8, layerName(e.layer || '0')); w(100, 'AcDbVertex'); w(100, 'AcDb2dVertex');
+            w(10, num(q[0])); w(20, num(q[1])); w(30, num(0));
+            if (WW) { const ww = WW[i] || [0, 0]; if (ww[0]) w(40, num(ww[0])); if (ww[1]) w(41, num(ww[1])); }
+            if (q[2]) w(42, num(q[2]));
+            w(70, 0);
+          });
+          w(0, 'SEQEND'); w(5, H()); w(330, ph); w(100, 'AcDbEntity'); if (paper) w(67, 1); w(8, layerName(e.layer || '0'));
+          break;
+        }
+        const sp0 = splineValid(e) ? e.spline : null;
+        const sp = sp0 && sp0.ctrl && sp0.knots ? sp0 : sp0 && sp0.closed && Array.isArray(sp0.fit) && sp0.fit.length >= 3 ? periodicFromFit(sp0) : null;
+        if (sp) {
           common('SPLINE', e, owner, paper, 'AcDbSpline');
           w(210, num(0)); w(220, num(0)); w(230, num(1));
           const fit = sp.cv ? [] : (sp.fit || []);
-          w(70, 8); w(71, sp.deg); w(72, sp.knots.length); w(73, sp.ctrl.length); w(74, fit.length);
+          const wts = Array.isArray(sp.w) && sp.w.length === sp.ctrl.length ? sp.w : null;
+          w(70, 8 | (sp.closed ? (sp.flags & 3) || 3 : 0) | (wts ? 4 : 0)); w(71, sp.deg); w(72, sp.knots.length); w(73, sp.ctrl.length); w(74, fit.length);
           w(42, num(1e-10)); w(43, num(1e-10)); if (fit.length) w(44, num(1e-10));
           for (const k of sp.knots) w(40, num(k));
+          if (wts) for (const v of wts) w(41, num(v));
           for (const q of sp.ctrl) P3(10, q);
           for (const q of fit) P3(11, q);
           break;
@@ -1705,6 +2056,15 @@ function writeDXF2000(doc) {
         break;
       }
       case 'mleader': {
+        if (e.leader && !String(e.text ?? '').trim() && (e.pts || []).length >= 2) { // a plain leader (no text) stays a LEADER
+          const P = e.pts.filter((q) => q && isFinite(q[0]) && isFinite(q[1]));
+          common('LEADER', e, owner, paper, 'AcDbLeader');
+          w(3, dsOut(e.dimstyle && AN.findKey(doc.dimStyles || {}, e.dimstyle) ? e.dimstyle : AN.STD)); w(71, e.arrowType === 'none' ? 0 : 1); w(72, e.curved ? 1 : 0);
+          w(73, 3); w(74, 0); w(75, 0); w(40, num(0)); w(41, num(0)); w(76, P.length);
+          for (const q of P) P3(10, q);
+          w(210, num(0)); w(220, num(0)); w(230, num(1)); w(211, num(1)); w(221, num(0)); w(231, num(0)); P3(212, [0, 0]); P3(213, [0, 0]);
+          break;
+        }
         const rec = annInfo.get(e);
         if (!rec) break;
         common('INSERT', e, owner, paper, 'AcDbBlockReference'); w(2, rec.name); P3(10, [0, 0]);
@@ -1733,7 +2093,7 @@ function writeDXF2000(doc) {
         const info = dimInfo.get(e);
         if (!info) break;
         const dp = info.dp;
-        common('DIMENSION', e, owner, paper, 'AcDbDimension');
+        common(dp.ent || 'DIMENSION', e, owner, paper, 'AcDbDimension');
         w(2, info.name); P3(10, dp.d10); P3(11, dp.d11); w(70, dp.type | 32);
         if (e.text != null) w(1, e.text === '' ? ' ' : encText(e.text));
         w(3, dsOut(e.style));
@@ -1742,8 +2102,71 @@ function writeDXF2000(doc) {
           if (dp.type === 0) { w(50, num(dp.angle || 0)); w(100, 'AcDbRotatedDimension'); }
         } else if (dp.type === 3 || dp.type === 4) {
           w(100, dp.type === 3 ? 'AcDbDiametricDimension' : 'AcDbRadialDimension'); P3(15, dp.d15); w(40, num(0));
+        } else if (dp.ent === 'ARC_DIMENSION') {
+          w(100, 'AcDbArcDimension'); P3(13, dp.d13); P3(14, dp.d14); P3(15, dp.d15); w(70, e.partial ? 1 : 0);
+          w(40, num(dp.a1)); w(41, num(dp.a2)); w(71, 0); P3(16, [0, 0]); P3(17, [0, 0]);
+        } else if (dp.ent === 'LARGE_RADIAL_DIMENSION') {
+          w(100, 'AcDbRadialDimensionLarge'); P3(13, dp.d13); P3(14, dp.d14); P3(15, dp.d15); w(40, num(dp.jog));
         } else if (dp.type === 5) {
           w(100, 'AcDb3PointAngularDimension'); P3(13, dp.d13); P3(14, dp.d14); P3(15, dp.d15);
+        } else if ((dp.type & 15) === 6) {
+          w(100, 'AcDbOrdinateDimension'); P3(13, dp.d13); P3(14, dp.d14);
+        }
+        break;
+      }
+      case 'image': {
+        const im = imgOf.get(e);
+        if (!im) break;
+        const pw = e.pw > 0 ? e.pw : 1, ph = e.ph > 0 ? e.ph : 1;
+        const hh = common('IMAGE', e, owner, paper, 'AcDbRasterImage');
+        im.users.push({ img: hh, rh: im.rh.shift() || H() });
+        const me = im.users[im.users.length - 1];
+        w(90, 0); P3(10, [e.x, e.y]); P3(11, [e.u[0] / pw, e.u[1] / pw]); P3(12, [e.v[0] / ph, e.v[1] / ph]);
+        w(13, num(pw)); w(23, num(ph)); w(340, im.h);
+        const clip = Array.isArray(e.clip) && e.clip.length >= 3 ? e.clip : null, on = !!clip && e.clipOn !== false;
+        w(70, (e.show === false ? 0 : 1) | 2 | (on ? 4 : 0)); w(280, on ? 1 : 0);
+        w(281, Math.round(e.bright ?? 50)); w(282, Math.round(e.contrast ?? 50)); w(283, Math.round(e.fade ?? 0)); w(360, me.rh);
+        if (clip) {
+          const P = clip.map(([a, b]) => [a * pw - 0.5, (1 - b) * ph - 0.5]); P.push(P[0]);
+          w(71, 2); w(91, P.length); for (const q of P) { w(14, num(q[0])); w(24, num(q[1])); }
+        } else { w(71, 1); w(91, 2); w(14, num(-0.5)); w(24, num(-0.5)); w(14, num(pw - 0.5)); w(24, num(ph - 0.5)); }
+        if (V18) w(290, e.clipInvert ? 1 : 0);
+        break;
+      }
+      case 'wipeout': {
+        const P = (e.pts || []).filter((q) => q && isFinite(q[0]) && isFinite(q[1]));
+        if (P.length < 3) break;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const q of P) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
+        const sx = x1 - x0, sy = y1 - y0;
+        if (!(sx > 0 && sy > 0)) break;
+        usesWipeout = true;
+        common('WIPEOUT', e, owner, paper, 'AcDbWipeout');
+        w(90, 0); P3(10, [x0, y0]); P3(11, [sx, 0]); P3(12, [0, sy]); w(13, num(1)); w(23, num(1)); w(340, 0);
+        w(70, 7); w(280, 1); w(281, 50); w(282, 50); w(283, 0); w(360, 0);
+        const B = P.map((q) => [(q[0] - x0) / sx - 0.5, 0.5 - (q[1] - y0) / sy]); B.push(B[0]);
+        w(71, 2); w(91, B.length); for (const q of B) { w(14, num(q[0])); w(24, num(q[1])); }
+        if (V18) w(290, 0);
+        break;
+      }
+      case 'mline': {
+        const P = (e.pts || []).filter((q) => q && isFinite(q[0]) && isFinite(q[1]));
+        if (P.length < 2) break;
+        const st = R9.mlStyleOf(doc, e.style), k = e.scale ?? 1, sh = R9.mlJustShift(st, e.just), closed = !!e.closed && P.length > 2;
+        common('MLINE', e, owner, paper, 'AcDbMline');
+        w(2, mlsOut(st.name)); w(340, mlsHandle(st.name)); w(40, num(k)); w(70, Math.max(0, ML_JUST.indexOf(e.just || 'top')));
+        w(71, 1 | (closed ? 2 : 0) | (e.noStartCap ? 4 : 0) | (e.noEndCap ? 8 : 0)); w(72, P.length); w(73, st.elements.length);
+        P3(10, P[0]); w(210, num(0)); w(220, num(0)); w(230, num(1));
+        const n = P.length, unitv = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1; return [dx / L, dy / L]; };
+        for (let i = 0; i < n; i++) {
+          const prev = i > 0 ? P[i - 1] : closed ? P[n - 1] : null, next = i < n - 1 ? P[i + 1] : closed ? P[0] : null;
+          const dOut = next ? unitv(P[i], next) : unitv(prev, P[i]), dIn = prev ? unitv(prev, P[i]) : dOut;
+          const nOut = [-dOut[1], dOut[0]], nIn = [-dIn[1], dIn[0]];
+          let m = [nIn[0] + nOut[0], nIn[1] + nOut[1]]; const mL = Math.hypot(m[0], m[1]);
+          m = mL > 1e-9 ? [m[0] / mL, m[1] / mL] : nOut;
+          const cosA = m[0] * nOut[0] + m[1] * nOut[1] || 1;
+          P3(11, P[i]); P3(12, dOut); P3(13, m);
+          for (const el of st.elements) { w(74, 2); w(41, num(((el.offset + sh) * k) / cosA)); w(41, num(0)); w(75, 0); }
         }
         break;
       }
@@ -1779,11 +2202,59 @@ function writeDXF2000(doc) {
     return first;
   };
 
+  // objects read but not shown: written back as they were, with new handles and owners. Pointers to other objects
+  // are left out (the objects they point at were not kept); names are mapped to this file's tables.
+  const DROP = (c) => c === 5 || c === 105 || (c >= 330 && c <= 369) || (c >= 390 && c <= 399) || c === 480 || c === 481;
+  const blockRef = new Set(['INSERT', 'DIMENSION', 'ARC_DIMENSION', 'LARGE_RADIAL_DIMENSION']);
+  const rawStr = (v) => { let o = ''; for (const ch of String(v)) { const c = ch.codePointAt(0); o += c > 126 ? (c <= 0xffff ? '\\U+' + c.toString(16).toUpperCase().padStart(4, '0') : '?') : c < 32 ? '' : ch; } return o; };
+  const isStr = (c) => (c >= 1 && c <= 9) || c === 102 || (c >= 300 && c <= 309) || (c >= 410 && c <= 419) || (c >= 430 && c <= 439) || (c >= 470 && c <= 479) || c === 999 || (c >= 1000 && c <= 1009);
+  let rawCount = 0;
+  const extraClasses = [];
+  eachRaw((rw) => { if (Array.isArray(rw.cls) && rw.cls.length === 5 && !extraClasses.some((c) => c[0] === rw.cls[0])) extraClasses.push(rw.cls.map((v, i) => (i >= 3 ? parseInt(v, 10) || 0 : rawStr(v)))); });
+  const ownApps = ['ACAD', '2DCAD', 'AcCmTransparency', 'AcAecLayerStandard'];
+  const moreApps = [...carryApps].filter((a) => a && !ownApps.some((o) => o.toUpperCase() === a.toUpperCase()) && /^[^<>\/\\":;?*|,=`]{1,255}$/.test(a));
+  const appOk = (a) => ownApps.some((o) => o.toUpperCase() === String(a).toUpperCase()) || moreApps.includes(String(a));
+  const writeRawOne = (rw, owner, paper) => {
+    const g = rw.g;
+    if (blockRef.has(rw.t)) { const b = gv({ g }, 2); if (b !== undefined && !blocks[b]) return null; }
+    const hh = H();
+    w(0, rw.t); w(5, hh); w(330, owner);
+    let depth = 0, skipApp = false;
+    const hatch = rw.t === 'HATCH';
+    for (let k = 0; k < g.length; k++) {
+      const [c, v0] = g[k];
+      if (c === 1001) skipApp = !appOk(v0);
+      if (skipApp) continue;
+      if (c === 102) { const t = String(v0); if (t.startsWith('{')) depth++; else if (t === '}' && depth) depth--; continue; }
+      if (depth || DROP(c)) continue;
+      if (c === 67) { if (paper) w(67, 1); continue; }
+      if (c === 8) { w(8, layerName(decodeText(v0) || '0')); continue; }
+      if (c === 6) { const lt = String(v0).toUpperCase(); if (lt === 'BYLAYER' || lt === 'BYBLOCK' || lt === 'CONTINUOUS' || ltH.has(lt)) w(6, v0); continue; }
+      if (c === 7 && !/^(MLINE|SHAPE)$/.test(rw.t)) { w(7, tsOut(AN.findKey(doc.textStyles || {}, styleIn(v0)) ? styleIn(v0) : AN.STD)); continue; }
+      if (c === 3 && /DIMENSION|TOLERANCE|LEADER/.test(rw.t)) { w(3, dsOut(AN.findKey(doc.dimStyles || {}, styleIn(v0)) ? styleIn(v0) : AN.STD)); continue; }
+      if (c === 2 && blockRef.has(rw.t)) { w(2, blockName(v0)); continue; }
+      if (hatch && (c === 97 || c === 71)) { w(c, 0); continue; } // boundary objects not kept: the hatch is no longer associative
+      w(c, isStr(c) ? rawStr(v0) : v0);
+    }
+    rawCount++;
+    return hh;
+  };
+  const writeRaw = (list, owner, paper) => {
+    for (const rw of list || []) {
+      if (!rw || !rw.t || !Array.isArray(rw.g)) continue;
+      const parentStart = cur.length;
+      const hh = writeRawOne(rw, owner, paper);
+      if (hh == null) { cur.length = parentStart; continue; }
+      for (const sub of rw.sub || []) writeRawOne(sub, hh, paper);
+    }
+  };
+
   // ENTITIES section: model space, then the first layout's paper space
   const entBuf = []; cur = entBuf;
   (doc.ents || []).forEach(e => writeEnt(e, model.brec, false));
+  writeRaw(doc.carry, model.brec, false);
   const p0 = papers[0];
-  if (p0.lay) { p0.lastVp = writeViewports2000(p0.lay, p0.brec); (p0.lay.ents || []).forEach(e => writeEnt(e, p0.brec, true)); }
+  if (p0.lay) { p0.lastVp = writeViewports2000(p0.lay, p0.brec); (p0.lay.ents || []).forEach(e => writeEnt(e, p0.brec, true)); writeRaw(p0.lay.carry, p0.brec, true); }
 
   // BLOCKS section
   const blkBuf = []; cur = blkBuf;
@@ -1793,8 +2264,8 @@ function writeDXF2000(doc) {
     w(2, r.name); w(70, r.name.startsWith('*') && !r.name.startsWith('*Model') && !paper ? 1 : 0);
     const base = r.user && r.user.base ? r.user.base : [0, 0];
     P3(10, base); w(3, r.name); w(1, '');
-    if (r.lay && r !== p0) { r.lastVp = writeViewports2000(r.lay, r.brec); (r.lay.ents || []).forEach(e => writeEnt(e, r.brec, true)); }
-    if (r.user) (r.user.ents || []).forEach(e => writeEnt(e, r.brec, false));
+    if (r.lay && r !== p0) { r.lastVp = writeViewports2000(r.lay, r.brec); (r.lay.ents || []).forEach(e => writeEnt(e, r.brec, true)); writeRaw(r.lay.carry, r.brec, true); }
+    if (r.user) { (r.user.ents || []).forEach(e => writeEnt(e, r.brec, false)); writeRaw(r.user.carry, r.brec, false); }
     if (r.arrow) {
       const head = headIn(r.brec, false);
       if (r.arrow === 'open') for (const s of [1, -1]) { head('LINE', 0, 'AcDbLine'); P3(10, [-1, s / 6]); P3(11, [0, 0]); }
@@ -1876,11 +2347,12 @@ function writeDXF2000(doc) {
   w(0, 'ENDTAB');
   table('VIEW', T.VIEW, 0); w(0, 'ENDTAB');
   table('UCS', T.UCS, 0); w(0, 'ENDTAB');
-  table('APPID', T.APPID, 4);
+  table('APPID', T.APPID, 4 + moreApps.length);
   rec('APPID', O.appAcad, T.APPID, 'AcDbRegAppTableRecord'); w(2, 'ACAD'); w(70, 0);
   rec('APPID', O.app2d, T.APPID, 'AcDbRegAppTableRecord'); w(2, '2DCAD'); w(70, 0);
   rec('APPID', O.appTransp, T.APPID, 'AcDbRegAppTableRecord'); w(2, 'AcCmTransparency'); w(70, 0);
   rec('APPID', O.appLayStd, T.APPID, 'AcDbRegAppTableRecord'); w(2, 'AcAecLayerStandard'); w(70, 0);
+  for (const a of moreApps) { rec('APPID', H(), T.APPID, 'AcDbRegAppTableRecord'); w(2, a); w(70, 0); }
   w(0, 'ENDTAB');
   table('DIMSTYLE', T.DIMSTYLE, dsList.length, 'AcDbDimStyleTable');
   for (const n of dsList) {
@@ -1915,7 +2387,13 @@ function writeDXF2000(doc) {
     w(0, type); w(5, h); if (owner !== '0') reactors(owner); w(330, owner); w(100, 'AcDbDictionary'); w(281, 1);
     for (const [k, v] of entries) { w(3, k); w(350, v); }
   };
-  dict(O.root, '0', [['ACAD_GROUP', O.group], ['ACAD_LAYOUT', O.layoutD], ['ACAD_MLINESTYLE', O.mlsD], ['ACAD_PLOTSETTINGS', O.psD], ['ACAD_PLOTSTYLENAME', O.psnD]]);
+  const usesImage = imgDefs.size > 0 && [...imgDefs.values()].some((d) => d.users.length);
+  const imgDictH = usesImage ? H() : null, rasterH = usesImage ? H() : null, wipeVarsH = usesWipeout ? H() : null;
+  const rootList = [['ACAD_GROUP', O.group]];
+  if (usesImage) rootList.push(['ACAD_IMAGE_DICT', imgDictH], ['ACAD_IMAGE_VARS', rasterH]);
+  rootList.push(['ACAD_LAYOUT', O.layoutD], ['ACAD_MLINESTYLE', O.mlsD], ['ACAD_PLOTSETTINGS', O.psD], ['ACAD_PLOTSTYLENAME', O.psnD]);
+  if (usesWipeout) rootList.push(['ACAD_WIPEOUT_VARS', wipeVarsH]);
+  dict(O.root, '0', rootList);
   dict(O.group, O.root, grpRecs.map(r => [encText(r.g.name), r.h]));
   for (const r of grpRecs) {
     w(0, 'GROUP'); w(5, r.h); reactors(O.group); w(330, O.group); w(100, 'AcDbGroup');
@@ -1925,12 +2403,29 @@ function writeDXF2000(doc) {
   const layRecs = [model, ...papers];
   const layName = r => (r === model ? 'Model' : r.lay ? r.lay.name : 'Layout1');
   dict(O.layoutD, O.root, layRecs.map(r => [encText(layName(r)), r.layoutH]));
-  dict(O.mlsD, O.root, [['Standard', O.mlsStd]]);
+  dict(O.mlsD, O.root, mlsList.map(([n]) => [encText(n), mlsH.get(n.toUpperCase())]));
   dict(O.psD, O.root, []);
   dict(O.psnD, O.root, [['Normal', O.normal]], 'ACDBDICTIONARYWDFLT'); w(100, 'AcDbDictionaryWithDefault'); w(340, O.normal);
   w(0, 'ACDBPLACEHOLDER'); w(5, O.normal); reactors(O.psnD); w(330, O.psnD);
-  w(0, 'MLINESTYLE'); w(5, O.mlsStd); reactors(O.mlsD); w(330, O.mlsD); w(100, 'AcDbMlineStyle'); w(2, 'Standard'); w(70, 0); w(3, ''); w(62, 256);
-  w(51, num(90)); w(52, num(90)); w(71, 2); w(49, num(0.5)); w(62, 256); w(6, 'BYLAYER'); w(49, num(-0.5)); w(62, 256); w(6, 'BYLAYER');
+  for (const [n, st0] of mlsList) {
+    const st = st0 ? { ...R9.MLSTYLE_STD, ...st0 } : (doc.mlstyles && AN.findKey(doc.mlstyles, 'Standard') ? { ...R9.MLSTYLE_STD, ...doc.mlstyles[AN.findKey(doc.mlstyles, 'Standard')] } : R9.MLSTYLE_STD);
+    const els = Array.isArray(st.elements) && st.elements.length ? st.elements.slice(0, 16) : R9.MLSTYLE_STD.elements;
+    const fl = st.flags != null ? st.flags : (st.fill ? 1 : 0) | (st.miters ? 2 : 0) | (st.caps ? 16 | 256 : 0);
+    w(0, 'MLINESTYLE'); w(5, mlsH.get(n.toUpperCase())); reactors(O.mlsD); w(330, O.mlsD); w(100, 'AcDbMlineStyle'); w(2, encText(n)); w(70, fl); w(3, encText(st.desc || ''));
+    w(62, st.fillColor >= 1 && st.fillColor <= 255 ? st.fillColor : 256); w(51, num(st.a1 ?? 90)); w(52, num(st.a2 ?? 90)); w(71, els.length);
+    for (const el of els) { w(49, num(el.offset || 0)); w(62, el.color >= 0 && el.color <= 255 ? el.color : 256); w(6, el.ltype ? ltRef(el.ltype) || 'BYLAYER' : 'BYLAYER'); }
+  }
+  if (usesImage) {
+    dict(imgDictH, O.root, [...imgDefs.values()].filter((d) => d.users.length).map((d) => [encText(d.file.replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '') || 'image'), d.h]));
+    for (const d of imgDefs.values()) {
+      if (!d.users.length) continue;
+      w(0, 'IMAGEDEF'); w(5, d.h); w(102, '{ACAD_REACTORS'); w(330, imgDictH); for (const u of d.users) w(330, u.rh); w(102, '}'); w(330, imgDictH);
+      w(100, 'AcDbRasterImageDef'); w(90, 0); w(1, encText(d.file)); w(10, num(d.pw)); w(20, num(d.ph)); w(11, num(1)); w(21, num(1)); w(280, 1); w(281, 0);
+      for (const u of d.users) { w(0, 'IMAGEDEF_REACTOR'); w(5, u.rh); w(330, u.img); w(100, 'AcDbRasterImageDefReactor'); w(90, 2); w(330, u.img); }
+    }
+    w(0, 'RASTERVARIABLES'); w(5, rasterH); reactors(O.root); w(330, O.root); w(100, 'AcDbRasterVariables'); w(90, 0); w(70, doc.imageFrame === 0 ? 0 : 1); w(71, 1); w(72, 0);
+  }
+  if (usesWipeout) { w(0, 'WIPEOUTVARIABLES'); w(5, wipeVarsH); reactors(O.root); w(330, O.root); w(100, 'AcDbWipeoutVariables'); w(70, doc.wipeoutFrame ? 1 : 0); }
   layRecs.forEach((r, tab) => {
     const lay = r.lay;
     const [PW, PH] = lay ? paperDims(lay.paper) : [420, 297];
@@ -1954,7 +2449,7 @@ function writeDXF2000(doc) {
   const lay1 = layouts[0] || null;
   const cds = AN.dimStyleOf(doc, { style: doc.cdimstyle || AN.STD });
   const ds = { ...DEFAULT_DIMSTYLE, ...cds };
-  w(9, '$ACADVER'); w(1, 'AC1015');
+  w(9, '$ACADVER'); w(1, V18 ? 'AC1032' : 'AC1015');
   w(9, '$DWGCODEPAGE'); w(3, 'ANSI_1252');
   w(9, '$INSBASE'); P3(10, [0, 0]);
   w(9, '$EXTMIN'); P3(10, [ext[0], ext[1]]);
@@ -2001,12 +2496,20 @@ function writeDXF2000(doc) {
   w(9, '$PSTYLEMODE'); w(290, 1);
   w(9, '$HANDSEED'); w(5, H());
 
+  LAST_IMAGES.list = imgFiles.filter((f) => imgDefs.get(f.file.toLowerCase()).users.length);
+  LAST_IMAGES.carried = rawCount;
   const out = [];
   cur = out;
   w(0, 'SECTION'); w(2, 'HEADER'); for (const x of hdrBuf) out.push(x); w(0, 'ENDSEC');
   w(0, 'SECTION'); w(2, 'CLASSES');
-  for (const [n, c] of [['ACDBDICTIONARYWDFLT', 'AcDbDictionaryWithDefault'], ['ACDBPLACEHOLDER', 'AcDbPlaceHolder'], ['LAYOUT', 'AcDbLayout']]) {
-    w(0, 'CLASS'); w(1, n); w(2, c); w(3, 'ObjectDBX Classes'); w(90, 0); w(280, 0); w(281, 0);
+  const cls = [['ACDBDICTIONARYWDFLT', 'AcDbDictionaryWithDefault', 'ObjectDBX Classes', 0, 0], ['ACDBPLACEHOLDER', 'AcDbPlaceHolder', 'ObjectDBX Classes', 0, 0], ['LAYOUT', 'AcDbLayout', 'ObjectDBX Classes', 0, 0]];
+  if (usesImage) cls.push(['IMAGE', 'AcDbRasterImage', 'ISM', 2175, 1], ['IMAGEDEF', 'AcDbRasterImageDef', 'ISM', 0, 0], ['IMAGEDEF_REACTOR', 'AcDbRasterImageDefReactor', 'ISM', 1, 0], ['RASTERVARIABLES', 'AcDbRasterVariables', 'ISM', 0, 0]);
+  if (usesWipeout) cls.push(['WIPEOUT', 'AcDbWipeout', 'WipeOut', 127, 1], ['WIPEOUTVARIABLES', 'AcDbWipeoutVariables', 'WipeOut', 0, 0]);
+  if (dimList.some((e) => e.kind === 'arclen' && dimInfo.has(e) && keep.has('dim:arclen'))) cls.push(['ARC_DIMENSION', 'AcDbArcDimension', 'ObjectDBX Classes', 1025, 1]);
+  if (dimList.some((e) => e.kind === 'jogged' && dimInfo.has(e) && keep.has('dim:jogged'))) cls.push(['LARGE_RADIAL_DIMENSION', 'AcDbRadialDimensionLarge', 'ObjectDBX Classes', 1025, 1]);
+  for (const c of extraClasses) if (!cls.some((x) => x[0] === c[0])) cls.push(c);
+  for (const [n, c, app, pf, ent] of cls) {
+    w(0, 'CLASS'); w(1, n); w(2, c); w(3, app); w(90, pf); if (V18) w(91, 0); w(280, 0); w(281, ent);
   }
   w(0, 'ENDSEC');
   w(0, 'SECTION'); w(2, 'TABLES'); for (const x of tabBuf) out.push(x); w(0, 'ENDSEC');
@@ -2029,11 +2532,17 @@ function encMText(s) {
   return o;
 }
 
-/** writeDXF(doc) -> R12 (AC1009); writeDXF(doc, { version: 'R2000' }) -> R2000 (AC1015). */
+/**
+ * writeDXF(doc) -> R12 (AC1009); writeDXF(doc, { version: 'R2000' }) -> R2000 (AC1015); { version: 'R2018' } -> AC1032.
+ * More options for R2000 / R2018: dwg (the text goes to the DWG converter), imageFile(e) (the file name to give a picture).
+ */
 /** The entity handles of the last R2000 write (entity id → hex handle). */
 export const LAST_HANDLES = { map: null };
+/** The pictures the last R2000 / R2018 write refers to: [{ file, src, read }] (the app writes each src beside the drawing). */
+export const LAST_IMAGES = { list: [], carried: 0 };
 export function writeDXF(doc, opts) {
-  if (opts && /2000|AC1015/i.test(String(opts.version || ''))) return writeDXF2000(doc);
+  if (opts && /2018|AC1032/i.test(String(opts.version || ''))) return writeDXF2000(doc, { ...opts, ver: 'R2018' });
+  if (opts && /2000|AC1015/i.test(String(opts.version || ''))) return writeDXF2000(doc, { ...opts, ver: 'R2000' });
   doc = lowerForDXF(canonical(doc), false);
   const lay1 = Array.isArray(doc.layouts) && doc.layouts.length ? doc.layouts[0] : null;
   const paperList = lay1 ? (lay1.ents || []) : [];
