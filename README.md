@@ -295,8 +295,9 @@ gives `2DCAD.app` and a .dmg under `src-tauri/target/universal-apple-darwin/rele
 **Linux** (for development only): install the WebKitGTK 4.1 development packages, then `cd src-tauri && cargo run`.
 `2DCAD --serve --port 8080` runs without a window and serves the same UI and API at http://127.0.0.1:8080/.
 
-**GitHub Actions** (`.github/workflows/build.yml`) builds both on every push to main and on `v*` tags and keeps the
-Windows exe and installer and the macOS .zip and .dmg as workflow artifacts (Actions > the run > Artifacts).
+**GitHub Actions** (`.github/workflows/build.yml`) builds both on every push to main (and to the tauri-shell branch
+until it is merged) and on `v*` tags, and keeps the Windows exe and installer and the macOS .zip and .dmg as workflow
+artifacts (Actions > the run > Artifacts). Nothing is published as a release from there.
 
 The 0.21 Go shell is kept in `legacy/` until the new builds are confirmed: `sh legacy/build.sh` (Go 1.22+).
 
