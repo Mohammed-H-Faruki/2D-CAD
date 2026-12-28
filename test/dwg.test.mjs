@@ -35,12 +35,13 @@ let fails = 0, passes = 0;
 const ok = (cond, msg) => { if (cond) passes++; else { fails++; console.error('FAIL:', msg); } };
 const count = (d) => { const c = {}; for (const e of d.ents) c[e.type] = (c[e.type] || 0) + 1; return c; };
 
+let tokenNow = ''; // the running service's token (each start prints a new one)
 function start(env) {
   return new Promise((res, rej) => {
     const p = spawn(exe, args, { cwd: work, env: { ...process.env, ...env } });
     let buf = '';
     const t = setTimeout(() => rej(new Error('server did not start: ' + buf)), 10000);
-    p.stderr.on('data', (d) => { buf += d; const m = /running at (http:\/\/[^\s]+)(?: token ([0-9a-f]+))?/.exec(buf); if (m && /\n/.test(buf.slice(m.index))) { clearTimeout(t); res({ p, url: m[1].replace(/\/$/, ''), token: m[2] || '' }); } });
+    p.stderr.on('data', (d) => { buf += d; const m = /running at (http:\/\/[^\s]+)(?: token ([0-9a-f]+))?/.exec(buf); if (m && /\n/.test(buf.slice(m.index))) { clearTimeout(t); tokenNow = m[2] || ''; res({ p, url: m[1].replace(/\/$/, ''), token: m[2] || '' }); } });
     p.on('exit', (c) => rej(new Error('server exited ' + c + ': ' + buf)));
   });
 }
@@ -53,7 +54,7 @@ const { p, url, token } = await start({ TWODCAD_TOOLS: tools });
   const deny = await fetch(url + '/api/dwg/status');
   ok(deny.status === 403, 'no token: 403, got ' + deny.status);
   const real = globalThis.fetch;
-  globalThis.fetch = (u, o = {}) => real(u, { ...o, headers: { ...(o.headers || {}), 'X-2DCAD-Token': token } });
+  globalThis.fetch = (u, o = {}) => real(u, { ...o, headers: { ...(o.headers || {}), 'X-2DCAD-Token': tokenNow } });
   const other = await fetch(url + '/api/dwg/status', { headers: { Origin: 'https://evil.example' } });
   ok(other.status === 403, 'another web site: 403, got ' + other.status);
 }

@@ -34,7 +34,7 @@
   }
   // only the app's own requests carry this header; the desktop shell answers /api/* only with it
   const realFetch = window.fetch.bind(window);
-  const isApi = (u) => { try { const x = new URL(typeof u === 'string' ? u : u && u.url ? u.url : String(u), location.href); return x.origin === location.origin && x.pathname.startsWith('/api/'); } catch { return false; } };
+  const isApi = (u) => { try { const x = new URL(typeof u === 'string' ? u : u && u.url ? u.url : String(u), location.href); return x.protocol === location.protocol && x.host === location.host && x.pathname.startsWith('/api/'); } catch { return false; } }; // (a custom scheme's URL has no origin of its own)
   window.fetch = (u, o) => {
     if (!isApi(u)) return realFetch(u, o);
     const opts = { ...(o || {}) }; const hd = new Headers(opts.headers || (u && u.headers) || {}); hd.set('X-2DCAD-App', '1'); opts.headers = hd;

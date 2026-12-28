@@ -174,7 +174,52 @@ function onPrim(pr, pt, tol) {
 }
 function projT2(p, q, pt) { const d = sub(q, p), A = dot(d, d); return A > 0 ? dot(sub(pt, p), d) / A : 0; }
 // intersections when an ellipse is involved: sample, then refine each hit by 2-D Newton on both parameters
+/**
+ * An ellipse against a line or a circle, solved on the ellipse's own parameter in coordinates centred on it
+ * (far from 0,0 the drawing's coordinates leave too few digits for the chord-and-Newton method): the distance
+ * function along the ellipse is sampled densely, each change of sign is bisected, and each near-zero minimum
+ * (a touch) is refined, so no crossing is missed and each point is exact to rounding.
+ */
+function ixEllCurve(E, O, tol) {
+  const Ax = BU.ellAxes(E.E), c = Ax.c, M = Ax.M, m = Ax.m;
+  const loc = (t) => { const cs = Math.cos(t), sn = Math.sin(t); return [M[0] * cs + m[0] * sn, M[1] * cs + m[1] * sn]; };
+  let f, scale;
+  if (O.k === 's') {
+    const p = sub(O.p, c), u = sub(O.q, O.p), L = len(u); if (!(L > 0)) return [];
+    const nrm = [-u[1] / L, u[0] / L];
+    f = (t) => { const P = loc(t); return (P[0] - p[0]) * nrm[0] + (P[1] - p[1]) * nrm[1]; };
+    scale = Ax.a;
+  } else {
+    const q = sub(O.c, c), r = O.r;
+    f = (t) => { const P = loc(t); return Math.hypot(P[0] - q[0], P[1] - q[1]) - r; };
+    scale = Math.max(Ax.a, r);
+  }
+  const N = 720, ts = [], out = [];
+  const add2 = (t) => { if (!ts.some((x) => Math.abs(normA(x - t + Math.PI) - Math.PI) < 1e-9)) ts.push(t); };
+  const fv = []; for (let i = 0; i <= N; i++) fv.push(f((TAU * i) / N));
+  for (let i = 0; i < N; i++) {
+    let a = (TAU * i) / N, b = (TAU * (i + 1)) / N, fa = fv[i], fb = fv[i + 1];
+    if (fa === 0) { add2(a); continue; }
+    if (fa * fb < 0) { for (let k = 0; k < 80; k++) { const mid = (a + b) / 2, fm = f(mid); if (fm === 0) { a = b = mid; break; } if (fa * fm < 0) { b = mid; fb = fm; } else { a = mid; fa = fm; } } add2((a + b) / 2); continue; }
+    // a touch: |f| has a minimum here that reaches (nearly) zero
+    const fp = fv[(i + N - 1) % N];
+    if (Math.abs(fa) <= Math.abs(fp) && Math.abs(fa) <= Math.abs(fb) && Math.abs(fa) < scale * 1e-2) {
+      let lo = a - TAU / N, hi = a + TAU / N;
+      for (let k = 0; k < 100; k++) { const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3; if (Math.abs(f(m1)) < Math.abs(f(m2))) hi = m2; else lo = m1; }
+      const tm = (lo + hi) / 2;
+      if (Math.abs(f(tm)) <= scale * 1e-9) add2(tm); // a touch, judged in the ellipse's own coordinates (the drawing's far-off ones would allow near misses)
+    }
+  }
+  for (const t of ts) {
+    const P = add(c, loc(t));
+    if (onPrim(E, P, tol) && onPrim(O, P, tol)) out.push(P);
+  }
+  return out;
+}
+
 function ixEll(A, B, tol) {
+  if (A.k === 'e' && B.k !== 'e') return ixEllCurve(A, B, tol);
+  if (B.k === 'e' && A.k !== 'e') return ixEllCurve(B, A, tol);
   const SA = A.k === 'e' ? ellSegs(A) : [A], SB = B.k === 'e' ? ellSegs(B) : [B];
   const raw = [];
   for (const a of SA) for (const b of SB) for (const pt of ixPrims(a, b, tol * 1e3 + 1e-9)) raw.push(pt);
@@ -1132,7 +1177,7 @@ function offsetPoly(ent, d, sidePt) {
   for (const o of off) { o.s0 = o.s; o.e0 = o.e; }
   const quads = []; // the corner each join adds: [vertex, end of one offset, joined point, start of the next]
   const pr = (o) => (o.c ? { k: 'a', c: o.c, r: o.r, a1: 0, a2: TAU, full: true } : { k: 's', p: o.s, q: o.e });
-  const gap = new Array(off.length).fill(false);
+  const gap = new Array(off.length).fill(false), gapArc = new Array(off.length).fill(0);
   const join = (k1, k2) => {
     const A = off[k1], B = off[k2];
     if (dist2(A.e, B.s) <= tolFor(A.e) * 10) { B.s = A.e; return; }
@@ -1143,7 +1188,15 @@ function offsetPoly(ent, d, sidePt) {
     const mid = mulv(add(A.e, B.s), 0.5);
     let best = null, bdd = Infinity;
     for (const c of cands) { const dd = dist2(c, mid); if (dd < bdd) { bdd = dd; best = c; } }
-    if (best && bdd <= Math.max(d * 4, dist2(A.e, B.s) * 2)) { if (dist2(A.v1, B.v0) <= tolFor(A.v1) * 10) quads.push([A.v1, A.e0, best, B.s0]); A.e = best; B.s = best; } else gap[k1] = true;
+    if (best && bdd <= Math.max(d * 4, dist2(A.e, B.s) * 2)) { if (dist2(A.v1, B.v0) <= tolFor(A.v1) * 10) quads.push([A.v1, A.e0, best, B.s0]); A.e = best; B.s = best; return; }
+    gap[k1] = true;
+    // the two offsets don't meet (arcs bending away from each other): round the corner with an arc about the
+    // vertex, which is the offset of the corner itself, instead of a straight line that cuts in too close
+    const V = A.v1;
+    if (dist2(V, B.v0) <= tolFor(V) * 10 && Math.abs(dist2(A.e, V) - d) <= d * 1e-6 + tolFor(V) * 10 && Math.abs(dist2(B.s, V) - d) <= d * 1e-6 + tolFor(V) * 10) {
+      const ccw = cross(sub(A.e, V), sub(B.s, V)) > 0;
+      gapArc[k1] = BU.bulgeFromCentre(A.e, V, B.s, ccw).b;
+    }
   };
   for (let k = 0; k + 1 < off.length; k++) join(k, k + 1);
   if (closed) join(off.length - 1, 0);
@@ -1158,7 +1211,7 @@ function offsetPoly(ent, d, sidePt) {
   off.forEach((o, k) => {
     const b = bulge(o);
     pts.push(b ? [o.s[0], o.s[1], b] : [o.s[0], o.s[1]]);
-    if (gap[k] && (k + 1 < off.length || closed)) pts.push([o.e[0], o.e[1]]);
+    if (gap[k] && (k + 1 < off.length || closed)) pts.push(gapArc[k] ? [o.e[0], o.e[1], gapArc[k]] : [o.e[0], o.e[1]]);
   });
   if (!closed) { const o = off[off.length - 1]; pts.push([o.e[0], o.e[1]]); }
   const raw = fresh(ent, { pts: cleanB(pts), closed });
@@ -1262,6 +1315,11 @@ function trimOffset(raw, src, d, quads, sidePt) {
   const keep = pieces.filter((pc) => pc.pts.length && pc.samples.length && !pc.samples.some(tooClose) && !folded(pc));
   if (!keep.length) return [];
   if (keep.length === pieces.length) return [raw]; // nothing to drop: the offset as it was
+  // two offset segments can lie on top of each other (the sides of a narrow neck): keep such a piece once
+  for (let i = keep.length - 1; i >= 0; i--) {
+    const a = keep[i];
+    if (keep.some((b, j) => j < i && b.pts.length === a.pts.length && dist2(a.start, b.start) <= tol * 1000 && dist2(a.end, b.end) <= tol * 1000 && a.samples.every((q, k) => b.samples[k] && dist2(q, b.samples[k]) <= tol * 1000))) keep.splice(i, 1);
+  }
   // join the pieces that are left end to start
   const near = (a, b) => dist2(a, b) <= Math.max(tol * 1000, Math.abs(d) * 1e-7);
   const out = [];
@@ -1277,7 +1335,7 @@ function trimOffset(raw, src, d, quads, sidePt) {
     }
     // the pieces of one segment that were cut and are both kept become one segment again
     const items = [];
-    for (const pc of chain) pc.pts.forEach((pt, k) => items.push({ pt, ...((pc.info || [])[k] || { seg: -1 }) }));
+    for (const pc of chain) pc.pts.forEach((pt, k) => items.push({ pt, ...((pc.info || [])[k] || { seg: -1 }), first: k === 0 }));
     const merged = [];
     for (const it of items) {
       const pv = merged[merged.length - 1];
@@ -1287,12 +1345,29 @@ function trimOffset(raw, src, d, quads, sidePt) {
       }
       merged.push({ ...it });
     }
-    const pts = merged.map((it) => it.pt);
     const isClosed = near(chain[chain.length - 1].end, chain[0].start);
+    // where two pieces meet in a straight line, the join point goes
+    for (let k = merged.length - 1; k >= 0; k--) {
+      if (!merged[k].first || merged.length < 4) continue;
+      const pv = merged[(k - 1 + merged.length) % merged.length], nx = merged[(k + 1) % merged.length];
+      if ((!isClosed && (k === 0 || k === merged.length - 1)) || BU.bulgeOf(pv.pt) || BU.bulgeOf(merged[k].pt)) continue;
+      const u = sub(merged[k].pt, pv.pt), v = sub(nx.pt, merged[k].pt);
+      if (Math.abs(cross(u, v)) <= tol * 100 * (len(u) + len(v)) && dot(u, v) > 0) merged.splice(k, 1);
+    }
+    const pts = merged.map((it) => it.pt);
     if (!isClosed) { const e = chain[chain.length - 1].end; pts.push([e[0], e[1]]); }
     const clean = cleanB(pts);
     if (clean.length < 2) continue;
     out.push(fresh(src, { pts: clean, closed: isClosed && clean.length > 2 }));
+  }
+  // a closed shape: a short open piece lying on one of the closed results is a leftover of such an overlap
+  if (cyclic && out.some((e) => e.closed)) {
+    const closedOnes = out.filter((e) => e.closed);
+    for (let i = out.length - 1; i >= 0; i--) {
+      const e = out[i]; if (e.closed) continue;
+      const on = e.pts.every((q, k) => { const r = k + 1 < e.pts.length ? BU.segPoint(q, e.pts[k + 1], BU.bulgeOf(q), 0.5) : q; return closedOnes.some((c) => dist(c, q) <= tol * 1000 && dist(c, r) <= tol * 1000); });
+      if (on) out.splice(i, 1);
+    }
   }
   // the longest piece first
   const lenOf = (e) => { let L = 0; const P = e.pts; const m = e.closed ? P.length : P.length - 1; for (let i = 0; i < m; i++) L += BU.segLength(P[i], P[(i + 1) % P.length], BU.bulgeOf(P[i])); return L; };

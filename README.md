@@ -12,10 +12,14 @@ A free drafting app that opens and saves DWG and DXF. One app for Windows and ma
 ## Start on macOS
 1. Open **2DCAD-0.22.0-macos-universal.dmg** and drag **2DCAD** to Applications (or unzip the .zip). It runs on Apple
    silicon and Intel Macs with macOS 11 or later.
-2. The first time, macOS says it can't check the app because it isn't signed. Right-click (or Ctrl+click) 2DCAD in
-   Applications > **Open** > **Open**. On macOS 15 and later: try to open it once, then System Settings > Privacy &
-   Security > scroll down > **Open Anyway**. If macOS says the app "is damaged", run
-   `xattr -dr com.apple.quarantine /Applications/2DCAD.app` once in Terminal. After that it opens normally.
+2. The first time, macOS blocks the app because it isn't signed. On **macOS 15 (Sequoia) and later**, right-click >
+   Open no longer gets past this. Instead:
+   1. Double-click 2DCAD in Applications once. macOS says it can't check it: click **Done** (or OK).
+   2. Open **System Settings > Privacy & Security**, scroll down to the message about 2DCAD and click **Open Anyway**.
+   3. Confirm with your password or Touch ID, then click **Open Anyway** once more.
+   On macOS 14 and earlier, right-click (or Ctrl+click) 2DCAD in Applications > **Open** > **Open** also works.
+   If macOS says the app "is damaged", run `xattr -dr com.apple.quarantine /Applications/2DCAD.app` once in
+   Terminal. After that it opens normally.
 3. 2DCAD works with a Windows mouse and keyboard exactly as on Windows:
    - **Ctrl** shortcuts are the same as on Windows (Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y, Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+P…);
      the Mac's Cmd key does the same where a Mac user would expect it. Ctrl+click is a click with Ctrl held, not a
@@ -35,7 +39,17 @@ A free drafting app that opens and saves DWG and DXF. One app for Windows and ma
 - **DXF** opens and saves (R12 format, which every CAD program reads). Layers, colours, blocks and
   linear, aligned, radius and diameter dimensions come through as real objects in both directions.
 - **SVG and PDF** export (A4 or A3, portrait or landscape), and Print.
-- Drag a file onto the drawing area to open it.
+- Drag a file onto the drawing area to open it. On macOS, the first Save of a dropped file asks where to save it.
+- **Nothing is lost without a word.** When a DWG or DXF holds objects 2DCAD can't read yet (pictures, PDF underlays,
+  3D solids, objects from other programs…), the command line lists them when the file opens, and a save asks first,
+  naming each one. The same goes for 2DCAD objects a DWG or DXF can only hold in a plainer form (a picture becomes its
+  frame, a table plain lines and text, constraints are kept in .2dcad files only).
+- **Backups:** with ISAVEBAK on (the default), saving over a drawing first copies the old file beside it
+  (plan.dwg → plan.bak, plan.2dcad → plan.2dcad.bak).
+- **Automatic save and recovery:** every open drawing with changes is kept every SAVETIME minutes (10 by default),
+  at any size, in 2DCAD's own data folder. After a crash, a forced quit or a power cut, the next start offers them
+  all back (DRAWINGRECOVERY shows them at any time). Settings, recent files and automatic saves stay where they are
+  from one start to the next; settings from version 0.21 are moved over once.
 
 ## Layouts and plotting
 - **Model and layout tabs** under the drawing. A layout shows the sheet with its printable area; new drawings get Layout1 and Layout2 with a simple title block (TITLEBLOCK turns it off). Right-click a tab for New, Copy, Delete, Rename and Move; double-click to rename.
