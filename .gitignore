@@ -1,0 +1,5 @@
+dist*/
+twodcad
+*.exe
+tools/libredwg-build/
+node_modules/

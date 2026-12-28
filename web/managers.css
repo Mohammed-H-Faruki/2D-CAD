@@ -1,0 +1,73 @@
+/* 2DCAD — floating palettes and managers (managers.js): properties sections, layer manager, block editor, blocks, references */
+#propsBar { display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+#propsBar .pp-type { flex: 1; min-width: 0; height: 24px; background: #1a2026; color: var(--text); border: 1px solid var(--line); border-radius: 4px; }
+#props { padding: 0 0 8px; }
+.pp-sec { border-bottom: 1px solid #2b333b; }
+.pp-sech { padding: 5px 10px 5px 22px; font-weight: 600; font-size: 11.5px; color: #fff; background: #262d35; cursor: pointer; position: relative; user-select: none; }
+.pp-sech::before { content: '▾'; position: absolute; left: 8px; color: var(--dim); }
+.pp-sech.shut::before { content: '▸'; }
+.pp-sec table { margin: 2px 0; }
+#props .pp-sec td { padding: 2px 6px 2px 10px; }
+#props .pp-ro { color: #b9c3cc; }
+.pp-vstep { display: inline-flex; align-items: center; gap: 4px; }
+#props input, #props select, #props textarea { background: #1a2026; color: var(--text); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; box-sizing: border-box; }
+#props input::placeholder, #props textarea::placeholder { color: #c9b37a; }
+
+.lm-bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.lm-bar .spacer { flex: 1; }
+.lm-filter { width: 180px; height: 24px; background: #1a2026; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }
+.lm-cur { padding: 4px 10px; color: var(--dim); font-size: 11.5px; }
+.lm-wrap { flex: 1; min-height: 0; overflow: auto; }
+.lm-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.lm-tbl th { position: sticky; top: 0; background: #262d35; color: var(--dim); font-weight: 600; text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; user-select: none; }
+.lm-tbl td { padding: 1px 6px; border-bottom: 1px solid #2b333b; white-space: nowrap; }
+.lm-tbl tr.sel td { background: #24384c; }
+.lm-tbl tr.cur .lm-name { font-weight: 600; color: #fff; }
+.lm-tbl tr.xr .lm-name { color: #a9b4bf; font-style: italic; }
+.lm-tbl .c-status, .lm-tbl .c-on, .lm-tbl .c-freeze, .lm-tbl .c-lock, .lm-tbl .c-plot { text-align: center; width: 44px; }
+.lm-status { display: inline-block; width: 16px; color: var(--accent2); font-weight: 700; }
+.lm-name { display: inline-block; min-width: 90px; cursor: default; }
+.lm-rename { width: 140px; }
+.lm-tg.off { opacity: .55; }
+.lm-tbl select, .lm-tbl input { background: #1a2026; color: var(--text); border: 1px solid var(--line); border-radius: 3px; height: 22px; font-size: 11.5px; }
+.lm-tp { width: 52px; }
+.lm-desc { width: 140px; }
+.lm-col { width: auto !important; min-width: 82px; display: inline-flex; align-items: center; gap: 6px; background: #1a2026; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; cursor: pointer; }
+.lm-foot { padding: 5px 10px; color: var(--dim); font-size: 11.5px; border-top: 1px solid var(--line); }
+.qs-grid label { display: grid !important; grid-template-columns: 110px 1fr; align-items: start; }
+.qs-grid select, .qs-grid input { width: 100%; background: #1a2026; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 4px; }
+.qs-props { min-height: 120px; }
+
+.be-banner { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 7; display: flex; align-items: center; gap: 10px; padding: 5px 8px 5px 14px; background: rgba(36,52,64,.95); border: 1px solid #4f7590; border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+.be-banner[hidden] { display: none; }
+.be-title { font-weight: 600; color: #cfe8ff; }
+
+.bp-hint { padding: 6px 10px; color: var(--dim); font-size: 11.5px; }
+.bp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; padding: 6px 8px 10px; }
+.bp-item { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 5px; border: 1px solid transparent; border-radius: 6px; cursor: grab; font-size: 11px; text-align: center; word-break: break-all; }
+.bp-item:hover { background: var(--chrome2); border-color: var(--line); }
+.bp-thumb { width: 64px; height: 64px; border-radius: 4px; border: 1px solid #2b333b; }
+.xr-tbl td { padding: 4px 6px; cursor: pointer; }
+/* round 10: Sheet Set Manager, Data Extraction */
+.ssm-set { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.ssm-set label { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.ssm-set input { width: 180px; }
+.ssm-list { flex: 1; overflow: auto; padding: 4px 0; min-height: 80px; }
+.ssm-row { display: grid; grid-template-columns: 56px 1fr 40px; gap: 6px; padding: 4px 10px; font-size: 12px; cursor: default; }
+.ssm-row:hover { background: rgba(255,255,255,.05); }
+.ssm-row.on { background: rgba(43,125,224,.28); }
+.ssm-row.cur .ssm-title { font-weight: 600; }
+.ssm-num { color: #9fe8c8; }
+.ssm-rev { opacity: .7; text-align: right; }
+.ssm-bar { padding: 6px 8px; border-top: 1px solid var(--line); flex-wrap: wrap; gap: 4px; }
+.dx-blocks { max-height: 120px; overflow: auto; display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 4px 0; }
+.dx-b { font-size: 12px; }
+.dx-prev { max-height: 180px; overflow: auto; margin: 6px 0; font-size: 11px; }
+.dx-prev table { border-collapse: collapse; }
+.dx-prev th, .dx-prev td { border: 1px solid var(--line); padding: 2px 6px; text-align: left; }
+/* r20: linetype, lineweight and transparency cells read as plain text (they open their lists when clicked) */
+.lm-tbl td select, .lm-tbl td input.lm-tp { appearance: none; -webkit-appearance: none; background: transparent; border: 0; color: inherit; font: inherit; padding: 0; cursor: pointer; max-width: 120px; }
+.lm-tbl td select:hover, .lm-tbl td input.lm-tp:hover { text-decoration: underline; }
+.lm-tbl td input.lm-tp { width: 34px; }
+.lm-tbl td input.lm-tp { -moz-appearance: textfield; }
+.lm-tbl td input.lm-tp::-webkit-inner-spin-button, .lm-tbl td input.lm-tp::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }

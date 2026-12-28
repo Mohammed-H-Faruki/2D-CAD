@@ -1,0 +1,63 @@
+/* 2DCAD — cursor input tooltip, autocomplete, popup menus, status chips (loaded by app.js) */
+.dyn { position: absolute; z-index: 6; pointer-events: none; font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: 11.5px;
+  background: rgba(24, 30, 36, .94); border: 1px solid #3d4a56; border-left: 3px solid var(--accent2, #9fe8c8); border-radius: 5px;
+  padding: 4px 6px; color: #d7dee5; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); max-width: 340px; }
+.dyn[hidden] { display: none; }
+.dyn-p { color: #c9d3dc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 3px; }
+.dyn-more { color: var(--accent2, #9fe8c8); }
+.dyn-row { display: flex; gap: 5px; }
+.dyn-f { display: inline-flex; align-items: center; gap: 3px; min-width: 64px; padding: 1px 5px; border-radius: 3px; background: #12171c; border: 1px solid #33404c; color: #9fb0bf; }
+.dyn-f.act { border-color: #5fb3ff; color: #fff; background: #0f1b27; }
+.dyn-f.lock { color: #ffd9a8; border-color: #8a6a3d; }
+.dyn-lock svg { width: 10px; height: 10px; vertical-align: -1px; }
+.caret { display: inline-block; width: 1px; height: 12px; background: #fff; margin-left: 1px; animation: dynblink 1s steps(1) infinite; }
+@keyframes dynblink { 50% { opacity: 0; } }
+.dyn-list { margin-top: 4px; border-top: 1px solid #33404c; padding-top: 3px; pointer-events: auto; }
+.dyn-opt { padding: 1px 6px; border-radius: 3px; cursor: pointer; color: #c9d3dc; }
+.dyn-opt.act, .dyn-opt:hover { background: #20435a; color: #fff; }
+
+#cmdRow { position: relative; }
+.ac { position: absolute; left: 8px; bottom: 100%; z-index: 20; min-width: 300px; max-width: 560px; background: var(--chrome2, #2a323a);
+  border: 1px solid var(--line, #343e48); border-radius: 6px 6px 0 0; padding: 3px; box-shadow: 0 -6px 18px rgba(0, 0, 0, .35); }
+.ac[hidden] { display: none; }
+.ac-row { display: flex; gap: 12px; padding: 3px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+.ac-row.act, .ac-row:hover { background: #33404c; }
+.ac-name { color: #ffd9a8; min-width: 120px; }
+.ac-desc { color: var(--dim, #8b98a5); overflow: hidden; text-overflow: ellipsis; }
+
+#cmdDock.histx #hist { height: 40vh !important; }
+
+.popwrap { position: fixed; left: 0; top: 0; z-index: 40; }
+.popmenu { min-width: 190px; }
+.popmenu .menu-title { padding: 4px 10px 2px; font-size: 11px; color: var(--dim, #8b98a5); text-transform: uppercase; letter-spacing: .6px; }
+.popmenu .menu-sep { height: 1px; margin: 3px 6px; background: var(--line, #343e48); }
+.popmenu button.checked { color: var(--accent2, #9fe8c8); }
+.popmenu button.checked::after { content: " \2022"; }
+
+
+/* round 17: HIDEPALETTES (Ctrl+Shift+H) hides the docked and floating palettes */
+.pal-hidden .dock, .pal-hidden .pal.floating, .pal-hidden .dock-strip { display: none !important; }
+/* round 17: Alt shows key tips on the ribbon tabs */
+.keytips .rb-tab[data-kt]::after { content: attr(data-kt); position: relative; top: -6px; margin-left: 3px; padding: 0 3px; font-size: 9px; line-height: 12px; border-radius: 2px; background: #e8eef4; color: #1b2128; }
+/* round 17: ribbon minimised to panel buttons (icon and title) or panel titles (title only); a click pops the panel below */
+#ribbon.min-buttons .rb-panel > .rb-main, #ribbon.min-titles .rb-panel > .rb-main { display: none; }
+#ribbon.min-buttons .rb-panel > .rb-cbtn, #ribbon.min-titles .rb-panel > .rb-cbtn { display: flex; }
+#ribbon.min-titles .rb-panel > .rb-cbtn { height: 22px; width: auto; min-width: 54px; flex-direction: row; padding: 2px 8px; }
+#ribbon.min-titles .rb-panel > .rb-cbtn svg:first-child { display: none; }
+#ribbon.min-buttons .rb-panel > .rb-cbtn { height: 54px; }
+#ribbon.min-buttons .rb-panel.popped > .rb-main, #ribbon.min-titles .rb-panel.popped > .rb-main { display: flex; position: absolute; top: 100%; left: -1px; z-index: 25; background: var(--chrome); border: 1px solid #45525f; box-shadow: 0 10px 22px rgba(0,0,0,.5); }
+#ribbon.min-buttons .rb-page, #ribbon.min-titles .rb-page { overflow: visible; }
+/* round 17: undo / redo drop-down arrows on the quick access toolbar */
+#qat .qb.qdd { width: 12px; padding: 0; margin-left: -3px; }
+#qat .qb.qdd svg { width: 10px; height: 10px; }
+/* round 17: layout tabs hidden, or docked above the status bar */
+.laytabs-hidden #layoutTabs, .laytabs-hidden #layoutMenuBtn { display: none; }
+.laytabs-above #status { flex-wrap: wrap; height: auto; }
+.laytabs-above #layoutTabs { order: -1; flex: 1 0 calc(100% - 34px); border-bottom: 1px solid var(--line); }
+.laytabs-above #layoutMenuBtn { order: -2; }
+#layoutTabs .lt-tab.msel { box-shadow: inset 0 -2px 0 var(--accent); }
+/* round 17: LOCKUI keeps palettes in place */
+.ui-locked .pal-head { cursor: default; }
+.ui-locked .dock-edge { cursor: default; pointer-events: none; }
+.sp-pin { margin-left: auto; padding: 0 6px; opacity: .45; }
+.sp-pin.on, .sp-file:hover .sp-pin { opacity: 1; }

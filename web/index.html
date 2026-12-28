@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2DCAD</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="managers.css">
+</head>
+<body>
+<header id="top">
+  <span class="dropdown" id="appWrap"><button id="appBtn" title="2DCAD menu (file commands)" aria-haspopup="menu"><span id="logo"></span><span class="app-caret"></span></button></span>
+  <div id="qat" role="toolbar" aria-label="Quick access"></div>
+  <div id="docName" title="Current file">2DCAD</div>
+  <div id="topRight">
+    <div id="cmdSearch" class="dropdown"><span id="searchIcon"></span><input id="searchBox" type="search" autocomplete="off" spellcheck="false" placeholder="Type a keyword or phrase" aria-label="Search commands"></div>
+    <button id="helpBtn" class="mini" title="Help (F1)"></button>
+  </div>
+</header>
+
+<nav id="ribbon" aria-label="Ribbon">
+  <div id="ribbonTabs" role="tablist"><button id="ribbonToggle" class="mini" title="Minimize the ribbon to its tabs"></button></div>
+  <div id="ribbonBody"></div>
+</nav>
+
+<div id="fileTabs" role="tablist" aria-label="Open drawings"></div>
+<div id="startPage" hidden></div>
+
+<div id="main">
+  <aside id="dockL" class="dock left" aria-label="Left palettes"></aside>
+  <div id="center">
+    <div id="canvasWrap">
+      <canvas id="cv"></canvas>
+      <canvas id="ov"></canvas>
+      <div id="navBar" role="toolbar" aria-label="Navigation"></div>
+      <div id="tip" hidden></div>
+      <div id="toast" hidden></div>
+      <div id="dropHint" hidden>Drop a .2dcad, .dwg or .dxf file to open it</div>
+    </div>
+    <div id="cmdDock" class="floating">
+      <div id="cmdGrip" title="Drag to resize the command history"></div>
+      <div id="hist" aria-live="polite"></div>
+      <div id="cmdRow">
+        <span id="cmdHandle" title="Drag to move the command line; drop it on the bottom edge to dock it"></span>
+        <button id="cmdClose" class="mini" title="Hide the command line (Ctrl+9)"></button>
+        <button id="cmdOpts" class="mini" title="Command line options"></button>
+        <span id="cmdIcon"></span>
+        <span id="prompt">Command:</span>
+        <input id="cmd" autocomplete="off" spellcheck="false" aria-label="Command line" placeholder="Type a command">
+        <button id="cmdHistBtn" class="mini" title="Command history (F2)"></button>
+      </div>
+    </div>
+  </div>
+  <aside id="dockR" class="dock right" aria-label="Right palettes"></aside>
+</div>
+
+<div id="palParts" hidden>
+  <div id="propsBar"></div>
+  <div id="props"></div>
+  <div id="layerList"></div>
+  <button id="addLayer" class="mini" title="New layer"></button>
+</div>
+
+<footer id="status">
+  <button id="layoutMenuBtn" class="mini" title="Layouts"></button>
+  <div id="layoutTabs" role="tablist" aria-label="Model and layouts"></div>
+  <span class="spacer"></span>
+  <span id="busyInfo" hidden></span>
+  <span id="coords" hidden>0.0000, 0.0000, 0.0000</span>
+  <span id="gridInfo" hidden></span>
+  <span id="selInfo" hidden></span>
+  <span class="chips"></span>
+</footer>
+
+<div id="help" class="modal" hidden>
+  <div class="card wide">
+    <div class="card-head"><span>2DCAD help</span><button class="mini close" data-close>×</button></div>
+    <div id="helpBody"></div>
+    <p class="about-link"><a href="/about" target="_blank">About 2DCAD, license and notices</a></p>
+  </div>
+</div>
+<div id="dialog" class="modal" hidden><div class="card" id="dialogCard"></div></div>
+<div id="colorPop" hidden></div>
+<input type="file" id="fileInput" accept=".2dcad,.lwd,.dxf,.dwg,.json" hidden>
+<script type="module" src="app.js"></script>
+</body>
+</html>
