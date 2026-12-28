@@ -72,7 +72,8 @@ pub fn api_allowed(method: &str, path: &str, headers: &http::HeaderMap) -> bool 
 /// Pages the main window may show: the app's own address only. Web links open in the browser.
 fn navigation_allowed(app: &tauri::AppHandle, url: &tauri::Url) -> bool {
     let own = origin();
-    if url.as_str().starts_with(own.as_str()) || url.as_str() == own.trim_end_matches('/') || url.scheme() == "about" {
+    let blob_own = format!("blob:{}", own.trim_end_matches('/'));
+    if url.as_str().starts_with(own.as_str()) || url.as_str() == own.trim_end_matches('/') || url.scheme() == "about" || url.as_str().starts_with(&blob_own) {
         return true;
     }
     if matches!(url.scheme(), "http" | "https" | "mailto") {

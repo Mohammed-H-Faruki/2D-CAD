@@ -59,9 +59,10 @@ jobs:
 
   macos:
     name: macOS universal
-    # Apple silicon by default; set the repository variable MACOS_RUNNER (e.g. macos-15-intel) to use
-    # another runner when GitHub has no Apple silicon runner free. Either one builds the universal app.
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    # Intel by default: GitHub's Apple silicon runners were not acquired for this repository
+    # ("capacity constraints", twice in a row). Set the repository variable MACOS_RUNNER (e.g.
+    # macos-latest) to use another one. Either one builds the universal app.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15-intel' }}
     timeout-minutes: 90
     steps:
       # The repository uses SHA-256 object names, which actions/checkout can't fetch yet.
