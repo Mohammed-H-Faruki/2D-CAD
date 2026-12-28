@@ -127,12 +127,14 @@ try {
     const d0 = parseDXF(await (await fetch(url + '/api/dwg/open', { method: 'POST', body: readFileSync(f) })).text());
     for (const v of ['R2000', 'R2018']) {
       const t0 = Date.now();
-      const r = await fetch(url + '/api/dwg/save?version=' + v, { method: 'POST', body: writeDXF(d0, { version: 'R2000' }) });
+      const r = await fetch(url + '/api/dwg/save?version=' + v, { method: 'POST', body: writeDXF(d0, { version: 'R2000', dwg: true }) });
       const b = Buffer.from(await r.arrayBuffer());
       ok(r.ok && b.subarray(0, 6).toString() === VER[v], `resave ${basename(f)} as ${v}`);
       const r2 = r.ok ? await fetch(url + '/api/dwg/open', { method: 'POST', body: b }) : null;
       const d1 = r2 && r2.ok ? parseDXF(await r2.text()) : null;
-      const a = count(d0), c = d1 ? count(d1) : {};
+      // tables go to DWG as blocks of lines and text (the app says so before it saves)
+      const asBlock = (x) => { if (x.table) { x.insert = (x.insert || 0) + x.table; delete x.table; } return x; };
+      const a = asBlock(count(d0)), c = d1 ? asBlock(count(d1)) : {};
       const lost = Object.keys(a).filter((k) => a[k] !== c[k]).map((k) => `${k} ${c[k] || 0}/${a[k]}`).join(', ');
       ok(d1 && !lost, `resave ${basename(f)} ${v}: ${lost}`);
       rows.push({ what: 'open+save', file: basename(f), ver: v, ok: !!d1 && !lost, ents: d1 ? d1.ents.length : 0, blocks: d1 ? Object.keys(d1.blocks).length : 0,
