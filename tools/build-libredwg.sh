@@ -70,9 +70,10 @@ build() { # $1 = name, $2 = tool prefix ('' or x86_64-w64-mingw32-), rest = extr
   ls -la "$OUT/$name"
 }
 
-# macOS: no objcopy and no static libc there. Each program is compiled with its main renamed,
-# then "ld -r -exported_symbol" keeps only that main global (the same job objcopy does above),
-# and everything links against the static libredwg.a; the system's libiconv is a dylib.
+# macOS: no objcopy and no static libc there. Each program is compiled again with its global
+# names (main, minimal, binary, overwrite, buf, suffix: the ones both programs define) renamed
+# by the preprocessor, which does the job objcopy does above, and everything links against the
+# static libredwg.a; the system's libiconv is a dylib.
 build_macos() {
   mac_min=11.0
   outs=
@@ -91,16 +92,16 @@ build_macos() {
     make -j"$JOBS" -C src
     for pair in dwg2dxf:d2x dxf2dwg:x2d; do
       p=${pair%%:*}; t=${pair#*:}
-      { echo "#define main ${p}_main"; cat "$SRC/programs/$p.c"; } > "programs/conv-$t.c"
+      { for g in main minimal binary overwrite buf suffix; do echo "#define $g ${p}_$g"; done
+        cat "$SRC/programs/$p.c"; } > "programs/conv-$t.c"
       rm -f "programs/conv-$t.o"
       make -C programs "conv-$t.o"
-      ld -r -exported_symbol "_${p}_main" "programs/conv-$t.o" -o "programs/conv-$t-only.o"
     done
     # the libraries the programs link with (iconv on macOS), as make expands them
     printf 'include Makefile\nprint-libs:\n\t@echo $(LIBS) $(LIBICONV)\n' > programs/print-libs.mk
     libs=$(make -s --no-print-directory -C programs -f print-libs.mk print-libs)
     clang -arch "$arch" ${OPT:--Os} -mmacosx-version-min=$mac_min -o "programs/dwgconv-$arch" "$HERE/dwgconv.c" \
-      programs/conv-d2x-only.o programs/conv-x2d-only.o src/.libs/libredwg.a -lm $libs
+      programs/conv-d2x.o programs/conv-x2d.o src/.libs/libredwg.a -lm $libs
     strip "programs/dwgconv-$arch"
     outs="$outs $b/programs/dwgconv-$arch"
   done

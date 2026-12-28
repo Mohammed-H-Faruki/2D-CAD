@@ -39,7 +39,8 @@ jobs:
         with:
           node-version: 22
       - name: Build (portable exe + NSIS installer)
-        run: npx --yes ${{ env.TAURI_CLI }} build --ci --bundles nsis
+        shell: bash
+        run: sh .github/run-logged.sh npx --yes ${{ env.TAURI_CLI }} build --ci --bundles nsis
       - name: Collect
         shell: pwsh
         run: |
@@ -98,7 +99,7 @@ jobs:
         if: steps.dwgcache.outputs.cache-hit != 'true'
         run: |
           brew install autoconf automake libtool
-          SRC="$RUNNER_TEMP/libredwg" ARCHS="arm64 x86_64" sh tools/build-libredwg.sh macos
+          SRC="$RUNNER_TEMP/libredwg" ARCHS="arm64 x86_64" sh .github/run-logged.sh sh tools/build-libredwg.sh macos
       - name: Sidecar
         # the universal bundle takes the -universal- file; each per-arch cargo build checks for its own name
         run: |
@@ -107,7 +108,7 @@ jobs:
             chmod +x "src-tauri/binaries/dwgconv-$t"
           done
       - name: Build (.app + .dmg)
-        run: npx --yes ${{ env.TAURI_CLI }} build --ci --target universal-apple-darwin --bundles app,dmg
+        run: sh .github/run-logged.sh npx --yes ${{ env.TAURI_CLI }} build --ci --target universal-apple-darwin --bundles app,dmg
       - name: Collect
         run: |
           ver=$(node -p "require('./src-tauri/tauri.conf.json').version")
@@ -125,4 +126,4 @@ jobs:
       - name: Test DWG open/save through the built app (headless)
         run: |
           app=src-tauri/target/universal-apple-darwin/release/bundle/macos/2DCAD.app/Contents/MacOS
-          TWODCAD_EXE="$app/2DCAD" TWODCAD_TOOLS="$app" LIBREDWG_TESTDATA="$RUNNER_TEMP/libredwg/test/test-data" node test/dwg.test.mjs
+          TWODCAD_EXE="$app/2DCAD" TWODCAD_TOOLS="$app" LIBREDWG_TESTDATA="$RUNNER_TEMP/libredwg/test/test-data" sh .github/run-logged.sh node test/dwg.test.mjs
