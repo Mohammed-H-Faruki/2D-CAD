@@ -1,14 +1,36 @@
-# 2DCAD 0.21 — lightweight 2D drafting for Windows
+# 2DCAD 0.22 — 2D drafting for Windows and macOS
 
-A small (about 6 MB) single-file drafting app. No installer, no internet needed.
+A free drafting app that opens and saves DWG and DXF. One app for Windows and macOS, no internet needed.
 
-## Start
-1. Unzip anywhere and double-click **2DCAD.exe**.
-2. It opens in its own Edge (or Chrome) window. Closing that window quits the app within about 30 seconds.
+## Start on Windows
+1. Either run the installer **2DCAD_0.22.0_x64-setup.exe**, or use the portable **2DCAD-0.22.0-windows-x64-portable.exe**:
+   copy it anywhere and double-click it (DWG support is inside the exe).
+2. It opens in its own window. Closing the window asks about unsaved drawings, then quits.
 3. Windows SmartScreen may warn because the exe isn't signed: More info > Run anyway.
+4. 2DCAD uses Microsoft Edge WebView2, which Windows 10 and 11 already have (the installer adds it if it's missing).
+
+## Start on macOS
+1. Open **2DCAD-0.22.0-macos-universal.dmg** and drag **2DCAD** to Applications (or unzip the .zip). It runs on Apple
+   silicon and Intel Macs with macOS 11 or later.
+2. The first time, macOS says it can't check the app because it isn't signed. Right-click (or Ctrl+click) 2DCAD in
+   Applications > **Open** > **Open**. On macOS 15 and later: try to open it once, then System Settings > Privacy &
+   Security > scroll down > **Open Anyway**. If macOS says the app "is damaged", run
+   `xattr -dr com.apple.quarantine /Applications/2DCAD.app` once in Terminal. After that it opens normally.
+3. 2DCAD works with a Windows mouse and keyboard exactly as on Windows:
+   - **Ctrl** shortcuts are the same as on Windows (Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y, Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+P…);
+     the Mac's Cmd key does the same where a Mac user would expect it. Ctrl+click is a click with Ctrl held, not a
+     right-click; right-click, the middle button (pan) and the wheel (zoom) work as on Windows.
+   - The Apple menu bar and the Dock hide themselves while 2DCAD is in front (move the mouse to the very top or
+     bottom edge to see them). 2DCAD puts nothing in the menu bar except the app menu (Hide, Quit).
+   - **F1–F12:** on a Mac laptop keyboard the top row controls brightness and volume unless you turn on System
+     Settings > Keyboard > Keyboard Shortcuts > Function Keys > "Use F1, F2, etc. keys as standard function keys" (or
+     hold **fn**). A Windows keyboard sends F-keys as F-keys. macOS keeps a few keys for itself: Ctrl+Left/Right and
+     Ctrl+Up/Down switch desktops and show Mission Control, F11 may show the desktop. Turn those off under System
+     Settings > Keyboard > Keyboard Shortcuts > Mission Control if you use them in 2DCAD.
 
 ## Files
-- **DWG** opens and saves (versions R13 to 2018 read; R14 to 2018 written) through the free GNU LibreDWG library in the `tools` folder. Keep `tools\dwgconv.exe` next to 2DCAD.exe.
+- **DWG** opens and saves (versions R13 to 2018 read; R14 to 2018 written) through the free GNU LibreDWG library, which
+  comes with the app (inside the Windows exe, inside 2DCAD.app on macOS).
 - **.2dcad** is the native drawing file. Older .lwd files from version 0.1 still open.
 - **DXF** opens and saves (R12 format, which every CAD program reads). Layers, colours, blocks and
   linear, aligned, radius and diameter dimensions come through as real objects in both directions.
@@ -247,8 +269,36 @@ the Sheet Set Manager. A PDF underlay at scale 1 has the page's real size in mil
 - FILLET works between lines and polylines, not between a line and an arc.
 
 ## Build from source
-`GOOS=windows go build -ldflags "-s -w -H windowsgui" -o 2DCAD.exe .`
-The interface is plain JavaScript in `web/`. Tests: `for f in test/*.mjs; do node $f; done`.
+The interface is plain JavaScript in `web/` (no build step). The desktop app is a Tauri 2 shell in `src-tauri/` (Rust).
+Tests: `for f in test/*.mjs; do node $f; done`.
+
+Needs Rust (stable, from https://rustup.rs) and Node.js 18+ for the Tauri command-line tool.
+
+**Windows** (x64, Visual Studio Build Tools with "Desktop development with C++"):
+```
+npx @tauri-apps/cli@2 build --bundles nsis
+```
+gives the portable `src-tauri\target\release\2DCAD.exe` (DWG converter built in, from `embedded\dwgconv.exe.gz`) and the
+installer in `src-tauri\target\release\bundle\nsis\`.
+
+**macOS** (Xcode command line tools; `brew install autoconf automake libtool` for LibreDWG):
+```
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+git clone https://github.com/LibreDWG/libredwg /tmp/libredwg   # then: git -C /tmp/libredwg checkout 36803bb1
+SRC=/tmp/libredwg ARCHS="arm64 x86_64" sh tools/build-libredwg.sh macos
+for t in universal aarch64 x86_64; do cp tools/libredwg-build/macos/dwgconv src-tauri/binaries/dwgconv-$t-apple-darwin; done
+npx @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg
+```
+gives `2DCAD.app` and a .dmg under `src-tauri/target/universal-apple-darwin/release/bundle/`. Builds are unsigned
+(ad-hoc signed on macOS), see "Start on macOS" for the first launch.
+
+**Linux** (for development only): install the WebKitGTK 4.1 development packages, then `cd src-tauri && cargo run`.
+`2DCAD --serve --port 8080` runs without a window and serves the same UI and API at http://127.0.0.1:8080/.
+
+**GitHub Actions** (`.github/workflows/build.yml`) builds both on every push to main and on `v*` tags and keeps the
+Windows exe and installer and the macOS .zip and .dmg as workflow artifacts (Actions > the run > Artifacts).
+
+The 0.21 Go shell is kept in `legacy/` until the new builds are confirmed: `sh legacy/build.sh` (Go 1.22+).
 
 ## Licence
-2DCAD is free software under the GNU General Public License v3 or later (see LICENSE and NOTICE.md). DWG support comes from GNU LibreDWG; its source is in libredwg-source.tar.xz.
+2DCAD is free software under the GNU General Public License v3 or later (see LICENSE and NOTICE.md). DWG support comes from GNU LibreDWG (GPLv3+); NOTICE.md says which source it is built from and where to get it.

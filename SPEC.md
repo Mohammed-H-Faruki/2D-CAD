@@ -1,7 +1,7 @@
 # 2DCAD — shared spec (all modules must follow this)
 
 Original lightweight 2D drafting app. Browser UI (plain ES modules, no frameworks, no npm deps, no build step)
-served by a tiny Go exe. All code lives in /home/user/2dcad/web/. Do NOT copy any Autodesk names, icons, UI or docs.
+shown by a small desktop shell (Tauri 2, Rust: src-tauri/) on Windows and macOS. All UI code lives in web/. Do NOT copy any Autodesk names, icons, UI or docs.
 
 ## Units / angles
 World units are unitless drawing units (mm by convention). Y axis points UP in world space (canvas flips).
@@ -139,9 +139,32 @@ New drawings are named Drawing1.dwg, Drawing2.dwg…; their first Save asks for 
 App-level commands added at runtime by app.js: COPYCLIP / CUTCLIP / PASTECLIP (in-app object clipboard, Ctrl+C/X/V),
 LAYMCH, SELECTALL, PROPERTIES (Ctrl+1), COMMANDLINE, CURSORSIZE, RIGHTCLICK_ENTER (0 = shortcut menu, the default).
 Ribbon buttons are registered in window.twodcad.ribbon under 'Tab/Panel/CMD' (variants 'Tab/Panel/CMD#Option').
-### main.go (Go shell, owned by lead)
-Embeds web/, serves on 127.0.0.1:random, opens Edge in --app mode (fallback default browser), exits ~20s after the UI's last
-`POST /api/ping` (UI must ping every 5s). Also `GET /api/version`.
+### src-tauri/ (desktop shell, Tauri 2 / Rust, owned by lead) — from 0.22
+One codebase for Windows x64 (WebView2) and macOS (WKWebView; universal build). One main window, no browser chrome,
+title = document.title, size and position remembered (tauri-plugin-window-state). The window loads the bundled web/
+(`frontendDist`) through the custom protocol `twodcad` (http://twodcad.localhost/ on Windows, twodcad://localhost/ on
+macOS), which answers the same paths the Go shell served, so the UI calls them unchanged:
+- `GET /` and the web/ files; a missing file is a 404 (no index.html fall-back).
+- `/api/ping` (204; kept for the UI's 5 s ping, the app ends when its window closes), `GET /api/version`.
+- `/api/dwg/status`, `POST /api/dwg/open`, `POST /api/dwg/save?version=R2018…R14`: GNU LibreDWG through dwgconv, same
+  answers, limits (200 MB, 60 s, two at a time) and error codes as before (src-tauri/src/dwg.rs). Converter search:
+  $TWODCAD_TOOLS, <exe dir>/tools, <exe dir> (the macOS sidecar in Contents/MacOS), Contents/Resources/tools, the Windows
+  exe's embedded copy (embedded/dwgconv.exe.gz unpacked to %LOCALAPPDATA%\2DCAD\tools-<hash>), ./tools.
+- `GET /about` (version, NOTICE.md, LICENSE).
+- `/api/native/*` (app window only; web/native.js is the other half): hello, pick-open / pick-save (system dialogs,
+  answer {id, name} or 204 on Cancel), read / write?id= (only files picked this session), download?name= (to Downloads),
+  dialog (alert/confirm/prompt for macOS), edit?op=copy|cut|paste|selectAll|undo|redo (macOS), open-url?u= (http(s)/mailto
+  in the browser), print (HTML body: a print window), quit.
+- `2DCAD --serve [--port N]`: the same router (no /api/native) over HTTP on 127.0.0.1, no window; prints
+  "running at http://…/" on stderr. test/dwg.test.mjs uses it.
+web/native.js (classic script in index.html; does nothing outside the app): showOpenFilePicker / showSaveFilePicker
+through the native dialogs where the webview lacks them (handles: kind, name, getFile(), createWritable()); window.close,
+window.open (blank = print, /about = panel, web links = browser); no browser right-click menu outside text boxes; closing
+the window runs QUIT (asks about unsaved drawings). macOS only: alert/confirm/prompt (sync XHR to /api/native/dialog),
+Ctrl and Cmd + C/X/V/A/Z/Y in text boxes, Home/End to line start/end, Ctrl+click is a click (not a right-click); the menu
+bar holds only the app menu (Hide, Quit) and auto-hides with the Dock while 2DCAD is active.
+Windows: browser accelerator keys (F5, Ctrl+R/P/F, F7 caret browsing…) are off, so every key goes to the UI.
+The Go shell (0.21) is kept in legacy/ (sh legacy/build.sh) until the Tauri builds are confirmed on both systems.
 ### web/layout.js (pure; no imports)
 PAPER_SIZES, STD_SCALES, paperDims, printableRect, scaleLabel/parseScale, vpMatrix, modelToPaper/paperToModel, makeViewport,
 fitViewport, splitRect (MVIEW 2/3/4), titleBlock, newLayout, ensureLayouts, findLayout, swapIn/swapOut/canonical, modelEnts,

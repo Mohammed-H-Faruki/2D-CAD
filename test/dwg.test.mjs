@@ -1,5 +1,9 @@
-// node test/dwg.test.mjs — DWG open/save through the Go server's /api/dwg endpoints and GNU LibreDWG.
-// Needs Go and a native converter build (tools/build-libredwg.sh native); otherwise it reports SKIP.
+// node test/dwg.test.mjs — DWG open/save through the desktop shell's /api/dwg endpoints and GNU LibreDWG.
+// Runs the Tauri shell headless (`2DCAD --serve`, built with `cargo build` in src-tauri), else the
+// legacy Go shell (legacy/build.sh); needs a native converter build (tools/build-libredwg.sh native),
+// otherwise it reports SKIP.
+//   TWODCAD_EXE        the shell to test (default src-tauri/target/{release,debug}/twodcad, then legacy Go)
+//   TWODCAD_SHELL=go   test the legacy Go shell even when a Tauri build is there
 //   TWODCAD_TOOLS      folder with dwgconv (default tools/libredwg-build/native)
 //   LIBREDWG_TESTDATA  LibreDWG's test/test-data folder (default /home/claude/libredwg/libredwg/test/test-data)
 //   DWG_RESULTS        if set, write a Markdown results table to this file
@@ -17,9 +21,15 @@ const data = process.env.LIBREDWG_TESTDATA || '/home/claude/libredwg/libredwg/te
 const skip = (why) => { console.log('dwg: SKIP (' + why + ')'); process.exit(0); };
 if (!existsSync(join(tools, 'dwgconv')) && !existsSync(join(tools, 'dwg2dxf'))) skip('no converter in ' + tools);
 const work = mkdtempSync(join(tmpdir(), '2dcad-dwgtest-'));
-const exe = join(work, '2dcad');
 process.on('exit', () => { try { rmSync(work, { recursive: true, force: true }); } catch (_) {} });
-try { execFileSync('go', ['build', '-o', exe, '.'], { cwd: root, stdio: 'pipe' }); } catch (e) { skip('go build failed: ' + String(e.stderr || e.message).slice(0, 200)); }
+const bin = (n) => (process.platform === 'win32' ? n + '.exe' : n);
+let exe = process.env.TWODCAD_SHELL === 'go' ? '' : process.env.TWODCAD_EXE || ['release', 'debug'].flatMap((m) => ['twodcad', '2DCAD'].map((n) => join(root, 'src-tauri/target', m, bin(n)))).find((f) => existsSync(f));
+let args = ['--serve', '--port', '0'];
+if (!exe) { // legacy Go shell
+  exe = join(work, '2dcad'); args = ['--no-browser', '--port', '0'];
+  try { execFileSync('sh', [join(root, 'legacy/build.sh'), exe], { cwd: root, stdio: 'pipe' }); } catch (e) { skip('no Tauri build and the Go build failed: ' + String(e.stderr || e.message).slice(0, 200)); }
+}
+console.log('dwg: testing ' + exe);
 
 let fails = 0, passes = 0;
 const ok = (cond, msg) => { if (cond) passes++; else { fails++; console.error('FAIL:', msg); } };
@@ -27,7 +37,7 @@ const count = (d) => { const c = {}; for (const e of d.ents) c[e.type] = (c[e.ty
 
 function start(env) {
   return new Promise((res, rej) => {
-    const p = spawn(exe, ['--no-browser', '--port', '0'], { cwd: work, env: { ...process.env, ...env } });
+    const p = spawn(exe, args, { cwd: work, env: { ...process.env, ...env } });
     let buf = '';
     const t = setTimeout(() => rej(new Error('server did not start: ' + buf)), 10000);
     p.stderr.on('data', (d) => { buf += d; const m = /running at (http:\/\/[^\s]+)/.exec(buf); if (m) { clearTimeout(t); res({ p, url: m[1].replace(/\/$/, '') }); } });
@@ -140,7 +150,7 @@ try {
   try {
     const st = await (await fetch(u2 + '/api/dwg/status')).json();
     ok(st.available === false && st.message, 'status without converter');
-    const r = await fetch(u2 + '/api/dwg/open', { method: 'POST', body: readFileSync(join(root, 'go.mod')) });
+    const r = await fetch(u2 + '/api/dwg/open', { method: 'POST', body: readFileSync(join(root, 'README.md')) });
     ok(r.status === 415 || r.status === 503, 'open without converter: ' + r.status);
     const r2 = await fetch(u2 + '/api/dwg/save?version=R2000', { method: 'POST', body: writeDXF(sampleDoc()) });
     const j2 = await r2.json();

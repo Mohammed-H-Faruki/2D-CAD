@@ -3,20 +3,23 @@
 #   native  -> $OUT/native/{dwgconv,dwg2dxf,dxf2dwg,dwgread}       (for tests on the build host)
 #   win64   -> $OUT/win64/{dwgconv,dwg2dxf,dxf2dwg,dwgread}.exe    (static, x86_64-w64-mingw32)
 #              and dist-tools/win64/dwgconv.exe for packaging.
+#   macos   -> $OUT/macos/dwgconv   (run on a Mac: clang, Xcode command line tools; ARCHS="arm64 x86_64"
+#              builds each and joins them with lipo into one universal binary; only system libraries)
 # dwgconv = LibreDWG's own dwg2dxf + dxf2dwg linked into ONE executable (tools/dwgconv.c), so the
 # ~45 MB library is shipped once. 2DCAD runs "dwgconv dwg2dxf ..." / "dwgconv dxf2dwg ...".
-# Usage: tools/build-libredwg.sh [native|win64|all]   (default all)
+# Usage: tools/build-libredwg.sh [native|win64|macos|all]   (default all = native + win64)
 # Env:   SRC  = LibreDWG source tree   (default /home/claude/libredwg/libredwg)
 #        OUT  = output dir             (default <repo>/tools/libredwg-build)
 #        JOBS = parallel make jobs     (default nproc)
 #        OPT  = compiler optimisation  (default -Os: ~37 MB instead of ~45 MB for the Windows exe; same test results)
+#        ARCHS = macOS architectures   (default: the build machine's, e.g. arm64)
 # Source: https://github.com/LibreDWG/libredwg  (see NOTICE.md for the commit used)
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(dirname "$HERE")
 SRC=${SRC:-/home/claude/libredwg/libredwg}
 OUT=${OUT:-$HERE/libredwg-build}
-JOBS=${JOBS:-$(nproc)}
+JOBS=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 WHAT=${1:-all}
 PROGS="dwg2dxf dxf2dwg dwgread"
 
@@ -29,6 +32,9 @@ prepare() {
   if [ ! -x configure ]; then
     # autogen.sh would 'git fetch --tags' for the version; do it offline instead.
     [ -f .version ] || echo "0.15.1-$(git rev-parse --short HEAD 2>/dev/null || echo src)" > .version
+    if ! command -v libtoolize >/dev/null 2>&1 && command -v glibtoolize >/dev/null 2>&1; then
+      export LIBTOOLIZE=glibtoolize # Homebrew's GNU libtool on macOS
+    fi
     autoreconf -f --install --symlink -I m4
   fi
 }
@@ -64,7 +70,55 @@ build() { # $1 = name, $2 = tool prefix ('' or x86_64-w64-mingw32-), rest = extr
   ls -la "$OUT/$name"
 }
 
+# macOS: no objcopy and no static libc there. Each program is compiled with its main renamed,
+# then "ld -r -exported_symbol" keeps only that main global (the same job objcopy does above),
+# and everything links against the static libredwg.a; the system's libiconv is a dylib.
+build_macos() {
+  mac_min=11.0
+  outs=
+  for arch in ${ARCHS:-$(uname -m)}; do
+    b="$OUT/build-macos-$arch"
+    mkdir -p "$b" "$OUT/macos"
+    cd "$b"
+    host=
+    if [ "$arch" != "$(uname -m)" ]; then
+      case "$arch" in arm64) host=--host=aarch64-apple-darwin ;; *) host=--host=$arch-apple-darwin ;; esac
+    fi
+    [ -f Makefile ] || "$SRC/configure" $COMMON $host CC="clang -arch $arch" \
+      CFLAGS="${OPT:--Os} -mmacosx-version-min=$mac_min" LDFLAGS="-mmacosx-version-min=$mac_min" \
+      ac_cv_func_malloc_0_nonnull=yes ac_cv_func_realloc_0_nonnull=yes \
+      ac_cv_lib_pcre2_8_pcre2_config_8=no ac_cv_lib_pcre2_16_pcre2_config_16=no
+    make -j"$JOBS" -C src
+    for pair in dwg2dxf:d2x dxf2dwg:x2d; do
+      p=${pair%%:*}; t=${pair#*:}
+      { echo "#define main ${p}_main"; cat "$SRC/programs/$p.c"; } > "programs/conv-$t.c"
+      rm -f "programs/conv-$t.o"
+      make -C programs "conv-$t.o"
+      ld -r -exported_symbol "_${p}_main" "programs/conv-$t.o" -o "programs/conv-$t-only.o"
+    done
+    # the libraries the programs link with (iconv on macOS), as make expands them
+    printf 'include Makefile\nprint-libs:\n\t@echo $(LIBS) $(LIBICONV)\n' > programs/print-libs.mk
+    libs=$(make -s --no-print-directory -C programs -f print-libs.mk print-libs)
+    clang -arch "$arch" ${OPT:--Os} -mmacosx-version-min=$mac_min -o "programs/dwgconv-$arch" "$HERE/dwgconv.c" \
+      programs/conv-d2x-only.o programs/conv-x2d-only.o src/.libs/libredwg.a -lm $libs
+    strip "programs/dwgconv-$arch"
+    outs="$outs $b/programs/dwgconv-$arch"
+  done
+  # shellcheck disable=SC2086
+  lipo -create $outs -output "$OUT/macos/dwgconv"
+  codesign --force --sign - "$OUT/macos/dwgconv" # Apple silicon runs only signed code; ad-hoc is enough
+  if otool -L "$OUT/macos/dwgconv" | tail -n +2 | grep -vqE '^[[:space:]]*/(usr/lib|System)/'; then
+    echo "dwgconv needs a library that is not part of macOS:" >&2; otool -L "$OUT/macos/dwgconv" >&2; exit 1
+  fi
+  lipo -info "$OUT/macos/dwgconv"
+  "$OUT/macos/dwgconv" dwg2dxf --version
+  ls -la "$OUT/macos"
+}
+
 prepare
+case "$WHAT" in
+  macos) build_macos ;;
+esac
 case "$WHAT" in
   native|all) build native "" CFLAGS="${OPT:--Os}" ;;
 esac

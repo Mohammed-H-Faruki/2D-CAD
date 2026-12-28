@@ -1,0 +1,108 @@
+# Builds 2DCAD (Tauri 2 shell) for Windows x64 and macOS (universal: Apple silicon + Intel).
+# Unsigned builds; the files are kept as workflow artifacts (no GitHub Release is made here).
+name: build
+
+on:
+  push:
+    # tauri-shell: the branch the new shell was built on, until it is merged
+    branches: [main, tauri-shell]
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  TAURI_CLI: "@tauri-apps/cli@2.13.1"
+  # GNU LibreDWG commit the DWG converter is built from (see NOTICE.md)
+  LIBREDWG_COMMIT: 36803bb1badaa0046e9e78b36456c96a6889c76f
+  LIBREDWG_VERSION: 0.15.1-36803bb
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build (portable exe + NSIS installer)
+        run: npx --yes ${{ env.TAURI_CLI }} build --ci --bundles nsis
+      - name: Collect
+        shell: pwsh
+        run: |
+          $ver = node -p "require('./src-tauri/tauri.conf.json').version"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $rel = "src-tauri/target/release"
+          $exe = @("$rel/2DCAD.exe", "$rel/twodcad.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          Copy-Item $exe "dist/2DCAD-$ver-windows-x64-portable.exe"
+          Copy-Item "$rel/bundle/nsis/*.exe" dist/
+          Get-ChildItem dist | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 2DCAD-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: LibreDWG converter cache
+        id: dwgcache
+        uses: actions/cache@v4
+        with:
+          path: tools/libredwg-build/macos
+          key: libredwg-${{ env.LIBREDWG_COMMIT }}-macos-universal-${{ hashFiles('tools/build-libredwg.sh', 'tools/dwgconv.c') }}
+      - name: Get LibreDWG source
+        run: |
+          git init -q "$RUNNER_TEMP/libredwg"
+          cd "$RUNNER_TEMP/libredwg"
+          git remote add origin https://github.com/LibreDWG/libredwg
+          git fetch -q --depth 1 origin "$LIBREDWG_COMMIT"
+          git checkout -q FETCH_HEAD
+          echo "$LIBREDWG_VERSION" > .version
+      - name: Build the LibreDWG converter (dwgconv, universal)
+        if: steps.dwgcache.outputs.cache-hit != 'true'
+        run: |
+          brew install autoconf automake libtool
+          SRC="$RUNNER_TEMP/libredwg" ARCHS="arm64 x86_64" sh tools/build-libredwg.sh macos
+      - name: Sidecar
+        # the universal bundle takes the -universal- file; each per-arch cargo build checks for its own name
+        run: |
+          for t in universal-apple-darwin aarch64-apple-darwin x86_64-apple-darwin; do
+            cp tools/libredwg-build/macos/dwgconv "src-tauri/binaries/dwgconv-$t"
+            chmod +x "src-tauri/binaries/dwgconv-$t"
+          done
+      - name: Build (.app + .dmg)
+        run: npx --yes ${{ env.TAURI_CLI }} build --ci --target universal-apple-darwin --bundles app,dmg
+      - name: Collect
+        run: |
+          ver=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          b=src-tauri/target/universal-apple-darwin/release/bundle
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$b/macos/2DCAD.app" "dist/2DCAD-$ver-macos-universal.zip"
+          cp "$b"/dmg/*.dmg dist/
+          ls -la dist
+          ls -la "$b/macos/2DCAD.app/Contents/MacOS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 2DCAD-macos-universal
+          path: dist/*
+          if-no-files-found: error
+      - name: Test DWG open/save through the built app (headless)
+        run: |
+          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/2DCAD.app/Contents/MacOS
+          TWODCAD_EXE="$app/2DCAD" TWODCAD_TOOLS="$app" LIBREDWG_TESTDATA="$RUNNER_TEMP/libredwg/test/test-data" node test/dwg.test.mjs
