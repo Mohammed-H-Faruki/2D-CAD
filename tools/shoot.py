@@ -1,4 +1,4 @@
-import json, urllib.request, base64, sys, time
+import os, json, urllib.request, base64, sys, time
 B='http://127.0.0.1:4444'
 def req(m, p, body=None):
     r=urllib.request.Request(B+p, method=m, data=json.dumps(body).encode() if body is not None else None, headers={'Content-Type':'application/json'})
@@ -14,6 +14,6 @@ try:
         print('script:', r.get('value'))
         time.sleep(1)
     print('errors:', req('POST',f'/session/{sid}/execute/sync',{'script':'return window.__errs','args':[]})['value'])
-    d=req('GET',f'/session/{sid}/screenshot')['value']; open(f'/home/user/shots/{sys.argv[1]}.png','wb').write(base64.b64decode(d))
+    d=req('GET',f'/session/{sid}/screenshot')['value']; open(os.environ.get('SHOTS','shots')+f'/{sys.argv[1]}.png','wb').write(base64.b64decode(d))
 finally:
     req('DELETE',f'/session/{sid}')

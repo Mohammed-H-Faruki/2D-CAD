@@ -8,7 +8,7 @@
 # dwgconv = LibreDWG's own dwg2dxf + dxf2dwg linked into ONE executable (tools/dwgconv.c), so the
 # ~45 MB library is shipped once. 2DCAD runs "dwgconv dwg2dxf ..." / "dwgconv dxf2dwg ...".
 # Usage: tools/build-libredwg.sh [native|win64|macos|all]   (default all = native + win64)
-# Env:   SRC  = LibreDWG source tree   (default /home/claude/libredwg/libredwg)
+# Env:   SRC  = LibreDWG source tree   (default ../libredwg next to this repository)
 #        OUT  = output dir             (default <repo>/tools/libredwg-build)
 #        JOBS = parallel make jobs     (default nproc)
 #        OPT  = compiler optimisation  (default -Os: ~37 MB instead of ~45 MB for the Windows exe; same test results)
@@ -17,7 +17,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(dirname "$HERE")
-SRC=${SRC:-/home/claude/libredwg/libredwg}
+SRC=${SRC:-$(cd "$(dirname "$0")/../.." && pwd)/libredwg}
 OUT=${OUT:-$HERE/libredwg-build}
 JOBS=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 WHAT=${1:-all}

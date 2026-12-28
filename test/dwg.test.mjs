@@ -5,7 +5,7 @@
 //   TWODCAD_EXE        the shell to test (default src-tauri/target/{release,debug}/twodcad, then legacy Go)
 //   TWODCAD_SHELL=go   test the legacy Go shell even when a Tauri build is there
 //   TWODCAD_TOOLS      folder with dwgconv (default tools/libredwg-build/native)
-//   LIBREDWG_TESTDATA  LibreDWG's test/test-data folder (default /home/claude/libredwg/libredwg/test/test-data)
+//   LIBREDWG_TESTDATA  LibreDWG's test/test-data folder (default ../libredwg/test/test-data next to this repository)
 //   DWG_RESULTS        if set, write a Markdown results table to this file
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
@@ -17,7 +17,7 @@ import { sampleDoc } from './sample2000.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const tools = resolve(process.env.TWODCAD_TOOLS || join(root, 'tools/libredwg-build/native'));
-const data = process.env.LIBREDWG_TESTDATA || '/home/claude/libredwg/libredwg/test/test-data';
+const data = process.env.LIBREDWG_TESTDATA || new URL('../../libredwg/test/test-data', import.meta.url).pathname;
 const skip = (why) => { console.log('dwg: SKIP (' + why + ')'); process.exit(0); };
 if (!existsSync(join(tools, 'dwgconv')) && !existsSync(join(tools, 'dwg2dxf'))) skip('no converter in ' + tools);
 const work = mkdtempSync(join(tmpdir(), '2dcad-dwgtest-'));
