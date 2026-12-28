@@ -9,21 +9,21 @@
 //   DWG_RESULTS        if set, write a Markdown results table to this file
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
-import { dirname, join, basename } from 'node:path';
+import { dirname, join, basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { parseDXF, writeDXF } from '../web/dxf.js';
 import { sampleDoc } from './sample2000.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tools = process.env.TWODCAD_TOOLS || join(root, 'tools/libredwg-build/native');
+const tools = resolve(process.env.TWODCAD_TOOLS || join(root, 'tools/libredwg-build/native'));
 const data = process.env.LIBREDWG_TESTDATA || '/home/claude/libredwg/libredwg/test/test-data';
 const skip = (why) => { console.log('dwg: SKIP (' + why + ')'); process.exit(0); };
 if (!existsSync(join(tools, 'dwgconv')) && !existsSync(join(tools, 'dwg2dxf'))) skip('no converter in ' + tools);
 const work = mkdtempSync(join(tmpdir(), '2dcad-dwgtest-'));
 process.on('exit', () => { try { rmSync(work, { recursive: true, force: true }); } catch (_) {} });
 const bin = (n) => (process.platform === 'win32' ? n + '.exe' : n);
-let exe = process.env.TWODCAD_SHELL === 'go' ? '' : process.env.TWODCAD_EXE || ['release', 'debug'].flatMap((m) => ['twodcad', '2DCAD'].map((n) => join(root, 'src-tauri/target', m, bin(n)))).find((f) => existsSync(f));
+let exe = process.env.TWODCAD_SHELL === 'go' ? '' : (process.env.TWODCAD_EXE && resolve(process.env.TWODCAD_EXE)) || ['release', 'debug'].flatMap((m) => ['twodcad', '2DCAD'].map((n) => join(root, 'src-tauri/target', m, bin(n)))).find((f) => existsSync(f));
 let args = ['--serve', '--port', '0'];
 if (!exe) { // legacy Go shell
   exe = join(work, '2dcad'); args = ['--no-browser', '--port', '0'];
