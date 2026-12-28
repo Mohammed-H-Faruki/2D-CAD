@@ -108,7 +108,8 @@ build_macos() {
   # shellcheck disable=SC2086
   lipo -create $outs -output "$OUT/macos/dwgconv"
   codesign --force --sign - "$OUT/macos/dwgconv" # Apple silicon runs only signed code; ad-hoc is enough
-  if otool -L "$OUT/macos/dwgconv" | tail -n +2 | grep -vqE '^[[:space:]]*/(usr/lib|System)/'; then
+  # the indented lines are the libraries (a universal binary also lists "(architecture ...):" headers)
+  if otool -L "$OUT/macos/dwgconv" | grep -E '^[[:space:]]' | grep -vqE '^[[:space:]]*/(usr/lib|System)/'; then
     echo "dwgconv needs a library that is not part of macOS:" >&2; otool -L "$OUT/macos/dwgconv" >&2; exit 1
   fi
   lipo -info "$OUT/macos/dwgconv"
