@@ -20,6 +20,9 @@ use tauri_plugin_opener::OpenerExt;
 pub struct State {
     /// Files the user picked in a native dialog this session: only these can be read or written.
     files: Mutex<HashMap<u64, PathBuf>>,
+    /// Files the user picked in a native dialog in any session (recent files), by a random token
+    /// kept in the UI's recent list. Loaded from recent-files.json in the app data folder.
+    recent: Mutex<Option<HashMap<String, PathBuf>>>,
     prints: Mutex<HashMap<u64, String>>,
     next: AtomicU64,
     /// web/native.js is loaded: closing the window asks it first (unsaved drawings).
@@ -34,6 +37,27 @@ impl State {
         let id = self.id();
         self.files.lock().unwrap().insert(id, p);
         id
+    }
+    /// The file's recent-files token (made the first time the user picks it), kept on disk.
+    fn token_for<R: Runtime>(&self, app: &AppHandle<R>, p: &std::path::Path) -> String {
+        let mut g = self.recent.lock().unwrap();
+        let map = g.get_or_insert_with(|| load_recent(app));
+        if let Some((t, _)) = map.iter().find(|(_, q)| q.as_path() == p) {
+            return t.clone();
+        }
+        let t = random_token();
+        map.insert(t.clone(), p.to_path_buf());
+        if map.len() > 200 {
+            // keep the file small: drop entries whose file is gone
+            map.retain(|_, q| q.exists());
+        }
+        save_recent(app, map);
+        t
+    }
+    fn reopen<R: Runtime>(&self, app: &AppHandle<R>, token: &str) -> Option<PathBuf> {
+        let mut g = self.recent.lock().unwrap();
+        let map = g.get_or_insert_with(|| load_recent(app));
+        map.get(token).cloned()
     }
     fn path(&self, req: &Req) -> Option<PathBuf> {
         let id: u64 = req.query_get("id")?.parse().ok()?;
@@ -59,6 +83,8 @@ struct PickReq {
     suggested_name: String,
     #[serde(default)]
     filters: Vec<Filter>,
+    #[serde(default)]
+    multiple: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -71,6 +97,87 @@ struct DialogReq {
     #[serde(default)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     value: String,
+}
+
+/// 128 random bits as hex. RandomState is seeded from the system's random source.
+pub fn random_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let mut out = String::new();
+    for _ in 0..2 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
+fn data_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    let d = app.path().app_local_data_dir().ok()?;
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d)
+}
+
+fn load_recent<R: Runtime>(app: &AppHandle<R>) -> HashMap<String, PathBuf> {
+    let Some(d) = data_dir(app) else { return HashMap::new() };
+    std::fs::read(d.join("recent-files.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<HashMap<String, PathBuf>>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_recent<R: Runtime>(app: &AppHandle<R>, map: &HashMap<String, PathBuf>) {
+    if let Some(d) = data_dir(app) {
+        if let Ok(b) = serde_json::to_vec(map) {
+            let _ = write_atomic(&d.join("recent-files.json"), &b);
+        }
+    }
+}
+
+/// Writes next to the file, then renames over it, so a failed write never leaves half a file.
+fn write_atomic(p: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = p.with_file_name(format!(".{}.2dcad-part", file_name(p)));
+    let res = std::fs::write(&tmp, bytes).and_then(|_| {
+        if let Ok(f) = std::fs::File::open(&tmp) {
+            let _ = f.sync_all();
+        }
+        std::fs::rename(&tmp, p)
+    });
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// The backup AutoCAD makes before a save replaces a drawing: plan.dwg -> plan.bak
+/// (plan.2dcad -> plan.2dcad.bak, plan.dxf -> plan.dxf.bak, so two drawings never share one).
+pub fn bak_path(p: &std::path::Path) -> PathBuf {
+    let name = file_name(p);
+    if name.to_ascii_lowercase().ends_with(".dwg") {
+        p.with_extension("bak")
+    } else {
+        p.with_file_name(format!("{name}.bak"))
+    }
+}
+
+/// An automatic-save key from the UI: letters, digits and dashes only.
+fn auto_key(req: &Req) -> Option<String> {
+    let k = req.query_get("key")?;
+    (!k.is_empty() && k.len() <= 64 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then_some(k)
+}
+
+fn autosave_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    let d = data_dir(app)?.join("autosave");
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d)
+}
+
+/// Settings a 0.21 (Go shell) window left for this one: <config folder>/2DCAD/legacy-settings.json.
+fn legacy_settings<R: Runtime>(app: &AppHandle<R>) -> Option<(PathBuf, serde_json::Value)> {
+    let p = app.path().config_dir().ok()?.join("2DCAD").join("legacy-settings.json");
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
+    v.is_object().then_some((p, v))
 }
 
 fn bad(msg: &str) -> Resp {
@@ -87,7 +194,15 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, req: &Req) -> Resp {
     match op {
         "hello" => {
             st.alive.store(true, Ordering::SeqCst);
-            json_resp(200, &json!({ "os": std::env::consts::OS, "version": crate::VERSION }))
+            let legacy = legacy_settings(app).map(|(_, v)| v).unwrap_or(serde_json::Value::Null);
+            json_resp(200, &json!({ "os": std::env::consts::OS, "version": crate::VERSION, "legacySettings": legacy }))
+        }
+        "legacy-done" => {
+            // the settings were moved over once: keep the file, renamed, so it isn't offered again
+            if let Some((p, _)) = legacy_settings(app) {
+                let _ = std::fs::rename(&p, p.with_extension("imported"));
+            }
+            Resp::empty(204)
         }
         "pick-open" | "pick-save" => {
             let pr: PickReq = serde_json::from_slice(&req.body).unwrap_or_default();
@@ -104,21 +219,43 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, req: &Req) -> Resp {
                     d = d.add_filter(if f.name.is_empty() { "Files" } else { &f.name }, &exts);
                 }
             }
-            let picked = if op == "pick-open" {
-                d.blocking_pick_file()
+            let picked: Vec<PathBuf> = if op == "pick-open" && pr.multiple {
+                d.blocking_pick_files().unwrap_or_default().into_iter().filter_map(|p| p.into_path().ok()).collect()
+            } else if op == "pick-open" {
+                d.blocking_pick_file().and_then(|p| p.into_path().ok()).into_iter().collect()
             } else {
                 if !pr.suggested_name.is_empty() {
                     d = d.set_file_name(pr.suggested_name);
                 }
-                d.blocking_save_file()
+                d.blocking_save_file().and_then(|p| p.into_path().ok()).into_iter().collect()
             };
-            match picked.and_then(|p| p.into_path().ok()) {
-                Some(p) => {
+            if picked.is_empty() {
+                return Resp::empty(204); // cancelled
+            }
+            let files: Vec<serde_json::Value> = picked
+                .into_iter()
+                .map(|p| {
+                    let name = file_name(&p);
+                    let token = st.token_for(app, &p);
+                    let id = st.remember(p);
+                    json!({ "id": id, "name": name, "token": token })
+                })
+                .collect();
+            let mut v = files[0].clone();
+            v["files"] = json!(files);
+            json_resp(200, &v)
+        }
+        "reopen" => {
+            // a recent file: only files the user once picked in a dialog have a token
+            let token = req.query_get("token").unwrap_or_default();
+            match st.reopen(app, &token) {
+                Some(p) if p.is_file() => {
                     let name = file_name(&p);
                     let id = st.remember(p);
-                    json_resp(200, &json!({ "id": id, "name": name }))
+                    json_resp(200, &json!({ "id": id, "name": name, "token": token }))
                 }
-                None => Resp::empty(204), // cancelled
+                Some(_) => json_resp(404, &json!({ "error": "The file is no longer there." })),
+                None => json_resp(404, &json!({ "error": "unknown file" })),
             }
         }
         "read" => {
@@ -143,18 +280,63 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, req: &Req) -> Resp {
                 return bad("use POST");
             }
             let Some(p) = st.path(req) else { return bad("unknown file") };
+            // ISAVEBAK: the file as it was goes to plan.bak first (a copy, so the original stays
+            // in place until the new one is complete)
+            let mut bak = String::new();
+            if req.query_get("bak").as_deref() == Some("1") && p.is_file() {
+                let b = bak_path(&p);
+                match std::fs::copy(&p, &b) {
+                    Ok(_) => bak = file_name(&b),
+                    Err(e) => return json_resp(500, &json!({ "error": format!("The backup file could not be made: {e}") })),
+                }
+            }
             // write next to it, then replace, so a failed write never leaves half a drawing
-            let tmp = p.with_file_name(format!(".{}.2dcad-part", file_name(&p)));
-            let res = std::fs::write(&tmp, &req.body).and_then(|_| std::fs::rename(&tmp, &p));
+            let res = write_atomic(&p, &req.body).or_else(|_| std::fs::write(&p, &req.body));
             match res {
-                Ok(()) => Resp::empty(204),
-                Err(_) => {
-                    let _ = std::fs::remove_file(&tmp);
-                    match std::fs::write(&p, &req.body) {
-                        Ok(()) => Resp::empty(204),
+                Ok(()) => json_resp(200, &json!({ "bak": bak })),
+                Err(e) => json_resp(500, &json!({ "error": e.to_string() })),
+            }
+        }
+        "autosave-list" => {
+            // the automatic saves left from earlier sessions (and this one), without the drawings
+            let Some(d) = autosave_dir(app) else { return json_resp(200, &json!([])) };
+            let mut out = Vec::new();
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                let n = file_name(&p);
+                let Some(key) = n.strip_suffix(".meta.json") else { continue };
+                if let Ok(m) = std::fs::read(&p).map(|b| serde_json::from_slice::<serde_json::Value>(&b).unwrap_or_default()) {
+                    if d.join(format!("{key}.json")).is_file() {
+                        out.push(json!({ "key": key, "meta": m }));
+                    }
+                }
+            }
+            json_resp(200, &json!(out))
+        }
+        "autosave" => {
+            let Some(key) = auto_key(req) else { return bad("bad key") };
+            let Some(d) = autosave_dir(app) else { return json_resp(500, &json!({ "error": "no app data folder" })) };
+            let (doc, meta) = (d.join(format!("{key}.json")), d.join(format!("{key}.meta.json")));
+            match req.method.as_str() {
+                "GET" => match std::fs::read(&doc) {
+                    Ok(b) => Resp::new(200, "application/json", b),
+                    Err(_) => Resp::text(404, "none"),
+                },
+                "DELETE" => {
+                    let _ = std::fs::remove_file(&meta);
+                    let _ = std::fs::remove_file(&doc);
+                    Resp::empty(204)
+                }
+                "POST" | "PUT" => {
+                    // the body is the drawing; the meta query value says whose it is (name, time)
+                    let m = req.query_get("meta").unwrap_or_else(|| "{}".into());
+                    let m: serde_json::Value = serde_json::from_str(&m).unwrap_or_default();
+                    match write_atomic(&doc, &req.body).and_then(|_| write_atomic(&meta, m.to_string().as_bytes())) {
+                        Ok(()) => json_resp(200, &json!({ "bytes": req.body.len() })),
                         Err(e) => json_resp(500, &json!({ "error": e.to_string() })),
                     }
                 }
+                _ => bad("use GET, POST or DELETE"),
             }
         }
         "download" => {
@@ -270,6 +452,8 @@ fn open_print_window<R: Runtime>(app: &AppHandle<R>, id: u64) {
     let _ = WebviewWindowBuilder::new(app, &label, WebviewUrl::CustomProtocol(u))
         .title("2DCAD - Print")
         .inner_size(900.0, 700.0)
+        // the print page shows the app's own address only
+        .on_navigation(|u| u.as_str().starts_with(&crate::origin()))
         .on_page_load(|w, p| {
             if matches!(p.event(), tauri::webview::PageLoadEvent::Finished) {
                 let _ = w.print();

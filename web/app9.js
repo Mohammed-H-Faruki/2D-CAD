@@ -2,6 +2,7 @@
 // recorder, automatic save with recovery. Gets the app's internals through the `A` object passed to install().
 import * as R from './r9geom.js';
 import { findReplace } from './r9.js';
+import * as RC from './recovery.js';
 
 export const OPT_DEFAULTS = {
   bg: '#212932', cursorColor: '#ebf0f5', cursorSize: 5,
@@ -273,29 +274,52 @@ export function install(A) {
     stop() { if (!rec) return null; const t = rec.join('\n'); rec = null; return t; }, // no line break after the last input: played back, it would be one Enter too many
   };
 
-  // ---------------------------------------------------------------- automatic save and recovery
+  // ---------------------------------------------------------------- automatic save and recovery (recovery.js)
+  // Every open drawing with changes is kept every SAVETIME minutes; after a crash or a forced quit the
+  // next start offers them all back.
   let lastAuto = Date.now();
-  function autoTick() {
-    if (!(opts.autosave > 0) || !A.isDirty()) return;
-    if (Date.now() - lastAuto < opts.autosave * 60000) return;
+  function autoTick(force) {
+    if (!force && !(opts.autosave > 0)) return Promise.resolve(0);
+    if (!force && Date.now() - lastAuto < opts.autosave * 60000) return Promise.resolve(0);
     lastAuto = Date.now();
-    try { globalThis.localStorage.setItem(AUTO, JSON.stringify({ t: Date.now(), name: A.fileName(), doc: A.canonical() })); A.echo('Automatic save to the browser.'); } catch { /* full */ }
+    return A.autosaveAll ? A.autosaveAll(!!force) : Promise.resolve(0);
   }
-  function clearAutosave() { try { globalThis.localStorage && globalThis.localStorage.removeItem(AUTO); } catch { /* */ } lastAuto = Date.now(); }
-  function offerRecovery() {
-    let s = null; try { s = JSON.parse(globalThis.localStorage ? globalThis.localStorage.getItem(AUTO) || 'null' : 'null'); } catch { s = null; }
-    if (!s || !s.doc) return;
-    const when = new Date(s.t).toLocaleString();
-    const c = A.openDialog(`<div class="card-head"><span>Drawing Recovery</span><button class="mini" data-x>×</button></div>
-      <div class="opt-note">2DCAD closed without saving. An automatic save of <b>${esc(s.name || 'Drawing')}</b> from ${esc(when)} was found.</div>
-      <div class="row"><button class="btn" id="rDrop">Discard</button><button class="btn" data-x>Later</button><button class="btn primary" id="rOpen">Recover</button></div>`);
-    c.querySelectorAll('[data-x]').forEach((b) => (b.onclick = A.closeDialog));
-    c.querySelector('#rDrop').onclick = () => { clearAutosave(); A.closeDialog(); };
-    c.querySelector('#rOpen').onclick = () => { A.closeDialog(); A.loadRecovered(s.doc, s.name); };
+  function clearAutosave() { if (A.clearAutosave) A.clearAutosave(); lastAuto = Date.now(); }
+  async function offerRecovery(always) {
+    const found = await RC.leftOver();
+    if (!found.length) {
+      if (always) { const c0 = A.openDialog(`<div class="card-head"><span>Drawing Recovery</span><button class="mini" data-x>×</button></div><div class="opt-note">No automatic save copies were found. 2DCAD keeps every drawing with changes every SAVETIME minutes (${esc(String(opts.autosave ?? 10))}).</div><div class="row"><span class="spacer"></span><button class="btn primary" data-x>Close</button></div>`); c0.querySelectorAll('[data-x]').forEach((b) => (b.onclick = A.closeDialog)); }
+      return 0;
+    }
+    const when = (t) => { try { return new Date(t).toLocaleString(); } catch { return ''; } };
+    const rows = found.map((x, i) => `<label class="chk" style="display:block"><input type="checkbox" data-r="${i}" checked> <b>${esc(String(x.meta.name || 'Drawing'))}</b> <span style="opacity:.7">${esc(when(x.meta.t))}${x.meta.count != null ? ` · ${esc(String(x.meta.count))} objects` : ''}</span></label>`).join('');
+    return new Promise((resolve) => {
+      const c = A.openDialog(`<div class="card-head"><span>Drawing Recovery</span><button class="mini" data-x>×</button></div>
+        <div class="opt-note">2DCAD closed without saving. ${found.length === 1 ? 'An automatic save was found:' : `Automatic saves of ${found.length} drawings were found:`}</div>
+        <div id="rList" style="max-height:240px;overflow:auto;margin:6px 0">${rows}</div>
+        <div class="row"><button class="btn" id="rDrop">Discard</button><button class="btn" data-x>Later</button><span class="spacer"></span><button class="btn primary" id="rOpen">Recover</button></div>`);
+      const picked = () => found.filter((x, i) => { const b = c.querySelector(`[data-r="${i}"]`); return !b || b.checked !== false; });
+      c.querySelectorAll('[data-x]').forEach((b) => (b.onclick = () => { A.closeDialog(); resolve(0); }));
+      c.querySelector('#rDrop').onclick = async () => { const list = picked(); if (list.length > 1 && typeof confirm === 'function' && !confirm(`Discard ${list.length} automatic saves? They can't be brought back.`)) return; A.closeDialog(); for (const x of list) await RC.remove(x.key); resolve(0); };
+      c.querySelector('#rOpen').onclick = async () => { const list = picked(); A.closeDialog(); resolve(await recover(list)); };
+    });
+  }
+  /** Opens each automatic save in its own tab; returns how many came back. */
+  async function recover(list) {
+    let n = 0;
+    for (const x of list) {
+      let d = null;
+      try { d = await RC.read(x.key); } catch (e) { A.echo(`Could not read the automatic save of ${x.meta.name || 'a drawing'}: ${e.message}`, 'err'); continue; }
+      if (!d) continue;
+      if (A.recoverDoc(d, x.meta.name, x.key === 'old' ? null : x.key)) n++;
+      if (x.key === 'old') await RC.remove('old');
+    }
+    if (n) { A.echo(`Recovered ${n} drawing${n > 1 ? 's' : ''}. Save ${n > 1 ? 'them' : 'it'} to keep the changes.`, 'ok'); await autoTick(true); }
+    return n;
   }
   const timer = typeof setInterval === 'function' ? setInterval(autoTick, 30000) : null;
   if (timer && timer.unref) timer.unref();
 
   void R;
-  return { findOpts, get scripting() { return scripting; }, optionsDialog, viewDialog, findDialog, runScript, stopScript: () => { scriptStop = true; }, recorder, offerRecovery, clearAutosave, get options() { return opts; }, setOptions, autoTick, saveView };
+  return { findOpts, get scripting() { return scripting; }, optionsDialog, viewDialog, findDialog, runScript, stopScript: () => { scriptStop = true; }, recorder, offerRecovery, recover, clearAutosave, get options() { return opts; }, setOptions, autoTick, saveView };
 }

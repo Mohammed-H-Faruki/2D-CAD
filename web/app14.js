@@ -166,12 +166,12 @@ export function install(A) {
     if (A.getVar('QPLOCATION') === 0 && A.cursor && !force) { const cs = A.cursor(); if (cs) { qpEl.style.right = 'auto'; qpEl.style.left = `${Math.round(cs[0] + 28)}px`; qpEl.style.top = `${Math.max(8, Math.round(cs[1] - 20))}px`; } } // QPLOCATION 0: by the cursor
     const same = ents.every((e) => e.type === ents[0].type), e0 = ents[0];
     const head = h('div', { class: 'qp-head' }); head.style.cssText = 'display:flex;justify-content:space-between;font-weight:600;margin-bottom:4px';
-    head.append(h('span', {}, `${same ? TYPE[e0.type] || e0.type : 'All'} (${ents.length})`));
+    head.append(h('span', {}, `${esc(same ? TYPE[e0.type] || e0.type : 'All')} (${ents.length})`));
     const x = h('button', { class: 'mini', title: 'Close' }, '×'); x.onclick = () => { qpEl.remove(); qpEl = null; }; head.append(x);
     qpEl.append(head);
     const grid = h('div'); grid.style.cssText = 'display:grid;grid-template-columns:auto 1fr;gap:3px 8px;align-items:center'; qpEl.append(grid);
-    const row = (label, el) => { grid.append(h('span', {}, label), el); };
-    const ro = (label, v) => row(label, h('span', { style: 'opacity:.8' }, v));
+    const row = (label, el) => { grid.append(h('span', {}, esc(label)), el); };
+    const ro = (label, v) => row(esc(label), h('span', { style: 'opacity:.8' }, esc(v == null ? '' : String(v))));
     const edit = (label, val, apply) => { const i = h('input', { value: val, style: 'width:110px' }); i.onkeydown = (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { apply(i.value); } }; i.onchange = () => apply(i.value); row(label, i); };
     const col = e0.color ?? 256, colSame = ents.every((e) => (e.color ?? 256) === col);
     const cb = h('button', { class: 'colbtn' }, colSame ? (col === 256 ? 'ByLayer' : `Color ${col}${e0.tc != null ? ' (true)' : ''}`) : '*varies*');

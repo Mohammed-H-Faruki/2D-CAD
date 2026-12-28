@@ -210,10 +210,10 @@ export const CMDS = {
       const pick = await c.entity('Select object to offset or <exit>:', { types: CURVES });
       if (!pick || typeof pick === 'string') return;
       const ent = pick.ent;
-      const side = await c.point('Specify point on side to offset', { nosnap: true, preview: (q) => { try { const o = G.offset(ent, d, q); return o ? [o] : []; } catch { return []; } } });
+      const side = await c.point('Specify point on side to offset', { nosnap: true, preview: (q) => { try { const o = G.offset(ent, d, q); return o ? [o, ...(o.more || [])] : []; } catch { return []; } } });
       if (!side || typeof side === 'string') return;
       let o = null; try { o = G.offset(ent, d, side); } catch (e) { console.warn(e); }
-      if (o) c.add({ ...o, layer: ent.layer, color: ent.color }); else c.msg('Cannot offset that object.');
+      if (o) { for (const x of [o, ...(o.more || [])]) c.add({ ...x, layer: ent.layer, color: ent.color }); } else c.msg('Cannot offset that object.');
     }
   },
 

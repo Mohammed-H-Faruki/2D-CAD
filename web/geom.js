@@ -1122,13 +1122,15 @@ function offsetPoly(ent, d, sidePt) {
   const off = [];
   for (const g of segs) {
     const A = BU.bulgeArc(g.p, g.q, g.b);
-    if (!A) { const u = unit(sub(g.q, g.p)), o = mulv([-u[1], u[0]], d * sg); off.push({ s: add(g.p, o), e: add(g.q, o) }); continue; }
+    if (!A) { const u = unit(sub(g.q, g.p)), o = mulv([-u[1], u[0]], d * sg); off.push({ s: add(g.p, o), e: add(g.q, o), v0: g.p, v1: g.q }); continue; }
     const r = A.r - d * sg * Math.sign(A.th);
     if (!(r > tolFor(A.c) * 1e3)) continue; // the arc vanishes on this side
     const ps = polar(A.c, r, Math.atan2(g.p[1] - A.c[1], g.p[0] - A.c[0])), pe = polar(A.c, r, Math.atan2(g.q[1] - A.c[1], g.q[0] - A.c[0]));
-    off.push({ s: ps, e: pe, c: A.c, r, ccw: A.th > 0 });
+    off.push({ s: ps, e: pe, c: A.c, r, ccw: A.th > 0, v0: g.p, v1: g.q });
   }
   if (!off.length) return null;
+  for (const o of off) { o.s0 = o.s; o.e0 = o.e; }
+  const quads = []; // the corner each join adds: [vertex, end of one offset, joined point, start of the next]
   const pr = (o) => (o.c ? { k: 'a', c: o.c, r: o.r, a1: 0, a2: TAU, full: true } : { k: 's', p: o.s, q: o.e });
   const gap = new Array(off.length).fill(false);
   const join = (k1, k2) => {
@@ -1141,7 +1143,7 @@ function offsetPoly(ent, d, sidePt) {
     const mid = mulv(add(A.e, B.s), 0.5);
     let best = null, bdd = Infinity;
     for (const c of cands) { const dd = dist2(c, mid); if (dd < bdd) { bdd = dd; best = c; } }
-    if (best && bdd <= Math.max(d * 4, dist2(A.e, B.s) * 2)) { A.e = best; B.s = best; } else gap[k1] = true;
+    if (best && bdd <= Math.max(d * 4, dist2(A.e, B.s) * 2)) { if (dist2(A.v1, B.v0) <= tolFor(A.v1) * 10) quads.push([A.v1, A.e0, best, B.s0]); A.e = best; B.s = best; } else gap[k1] = true;
   };
   for (let k = 0; k + 1 < off.length; k++) join(k, k + 1);
   if (closed) join(off.length - 1, 0);
@@ -1159,7 +1161,142 @@ function offsetPoly(ent, d, sidePt) {
     if (gap[k] && (k + 1 < off.length || closed)) pts.push([o.e[0], o.e[1]]);
   });
   if (!closed) { const o = off[off.length - 1]; pts.push([o.e[0], o.e[1]]); }
-  return fresh(ent, { pts: cleanB(pts), closed });
+  const raw = fresh(ent, { pts: cleanB(pts), closed });
+  const parts = trimOffset(raw, { ...ent, pts: P, closed }, d, quads, sidePt);
+  if (!parts.length) return null;
+  const first = parts[0];
+  if (parts.length > 1) Object.defineProperty(first, 'more', { value: parts.slice(1), enumerable: false }); // the other pieces (an offset can split a shape)
+  return first;
+}
+
+/**
+ * The raw offset of a polyline crosses itself where the distance is larger than a notch, a gap or a short
+ * segment of the shape. As AutoCAD does, it is cut at every crossing and each piece that comes closer to the
+ * original than the offset distance is dropped; what is left is joined again (one or more polylines).
+ */
+function trimOffset(raw, src, d, quads, sidePt) {
+  const segs = polySegs(raw);
+  if (segs.length < 2) return [raw];
+  const n = segs.length, cyclic = !!raw.closed;
+  let tol = REL; for (const g of segs) tol = Math.max(tol, tolFor(g.p, g.q));
+  const box = (g) => { if (g.k === 's') return [Math.min(g.p[0], g.q[0]), Math.min(g.p[1], g.q[1]), Math.max(g.p[0], g.q[0]), Math.max(g.p[1], g.q[1])]; return [g.c[0] - g.r, g.c[1] - g.r, g.c[0] + g.r, g.c[1] + g.r]; };
+  const bx = segs.map(box);
+  const cuts = segs.map(() => []);
+  const tOf = (g, pt) => (g.k === 's' ? projT(g.p, g.q, pt) : BU.segParam(g.p, g.q, g.b || 0, pt));
+  const pad = tol * 10;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const A = bx[i], B = bx[j];
+      if (A[0] > B[2] + pad || B[0] > A[2] + pad || A[1] > B[3] + pad || B[1] > A[3] + pad) continue;
+      const adj = j === i + 1 || (cyclic && i === 0 && j === n - 1);
+      for (const pt of ixPrims(segs[i], segs[j], tol)) {
+        const ti = tOf(segs[i], pt), tj = tOf(segs[j], pt);
+        // neighbours always meet at their shared end; only a crossing elsewhere counts
+        if (adj) {
+          const shared = j === i + 1 ? segs[i].q : segs[i].p;
+          if (dist2(pt, shared) <= tol * 100) continue;
+        }
+        if (ti > 1e-9 && ti < 1 - 1e-9) cuts[i].push(ti); else if (!(ti <= 1e-9 && i === 0 && !cyclic) && !(ti >= 1 - 1e-9 && i === n - 1 && !cyclic)) cuts[i].push(Math.min(1, Math.max(0, ti)));
+        if (tj > 1e-9 && tj < 1 - 1e-9) cuts[j].push(tj); else if (!(tj <= 1e-9 && j === 0 && !cyclic) && !(tj >= 1 - 1e-9 && j === n - 1 && !cyclic)) cuts[j].push(Math.min(1, Math.max(0, tj)));
+      }
+    }
+  }
+  // ... and where it enters or leaves the region within d of a corner of the original (circles round its
+  // vertices, the sides of the corners the joins add), so each piece is wholly kept or wholly dropped
+  const extra = [];
+  for (const v of src.pts || []) extra.push({ k: 'a', c: [v[0], v[1]], r: Math.abs(d), a1: 0, a2: TAU, full: true });
+  for (const q of quads || []) { if (dist2(q[0], q[1]) > tol) extra.push({ k: 's', p: q[0], q: q[1] }); if (dist2(q[0], q[3]) > tol) extra.push({ k: 's', p: q[0], q: q[3] }); }
+  const ebx = extra.map(box);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < extra.length; j++) {
+      const A = bx[i], B = ebx[j];
+      if (A[0] > B[2] + pad || B[0] > A[2] + pad || A[1] > B[3] + pad || B[1] > A[3] + pad) continue;
+      for (const pt of ixPrims(segs[i], extra[j], tol)) { const ti = tOf(segs[i], pt); if (ti > 1e-9 && ti < 1 - 1e-9) cuts[i].push(ti); }
+    }
+  }
+  // the sides that never come closer to the original than d (a small allowance for rounding)
+  const lim = Math.abs(d) * (1 - 1e-6) - tol * 100;
+  const inPoly = (poly, pt) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < ((b[0] - a[0]) * (pt[1] - a[1])) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+  const segD = (a, b, pt) => { const v = sub(b, a), L2 = dot(v, v); const t = L2 > 0 ? clamp(dot(sub(pt, a), v) / L2, 0, 1) : 0; return dist2(pt, add(a, mulv(v, t))); };
+  const edgeTol = Math.abs(d) * 1e-6 + tol * 100;
+  // strictly inside a corner: points on its outer sides are the offset itself
+  const quadIn = (pt) => (quads || []).some((q) => inPoly(q, pt) && segD(q[1], q[2], pt) > edgeTol && segD(q[2], q[3], pt) > edgeTol);
+  // a closed shape: the offset stays on the side that was picked (inside or outside)
+  const outline = src.closed ? BU.flatPts(src.pts, true) : null;
+  const wantInside = outline && sidePt ? inPoly(outline, sidePt) : null;
+  const tooClose = (pt) => dist(src, pt) < lim || quadIn(pt) || (wantInside !== null && inPoly(outline, pt) !== wantInside);
+  if (!cuts.some((c) => c.length)) {
+    // no crossing: the whole offset is good unless it lies inside the distance (a shape too small for it)
+    const g = segs[0]; return tooClose(BU.segPoint(g.p, g.q, g.b || 0, 0.5)) ? [] : [raw];
+  }
+  // walk the segments, cutting at every crossing: pieces = [{ pts: [[x,y,b]...], end: [x,y] }]
+  const pieces = [];
+  let cur = null;
+  const startPiece = (pt) => { cur = { pts: [], start: pt, samples: [] }; };
+  const addSub = (g, t0, t1) => {
+    if (t1 - t0 < 1e-12) return;
+    const a = BU.segPoint(g.p, g.q, g.b || 0, t0), b = BU.segPoint(g.p, g.q, g.b || 0, t1);
+    const bb = g.k === 'a' ? BU.subBulge(g.b || 0, t0, t1) : 0;
+    cur.pts.push(bb ? [a[0], a[1], bb] : [a[0], a[1]]);
+    cur.info = cur.info || []; cur.info.push({ seg: g.i, t0, t1, arc: g.k === 'a' });
+    cur.samples.push(BU.segPoint(g.p, g.q, g.b || 0, (t0 + t1) / 2));
+    cur.end = b;
+  };
+  startPiece(segs[0].p);
+  for (let i = 0; i < n; i++) {
+    const g = segs[i];
+    const ts = [...new Set(cuts[i].map((t) => Math.round(t * 1e12) / 1e12))].sort((a, b) => a - b);
+    let t0 = 0;
+    for (const t of ts) { addSub(g, t0, t); if (cur.pts.length || t > 0) { pieces.push(cur); startPiece(BU.segPoint(g.p, g.q, g.b || 0, t)); } t0 = t; }
+    addSub(g, t0, 1);
+  }
+  if (cur.pts.length) pieces.push(cur);
+  // a closed offset: the last piece runs on into the first one
+  if (cyclic && pieces.length > 1 && !cuts[0].includes(0) && dist2(pieces[pieces.length - 1].end, pieces[0].start) <= tol * 100) {
+    const last = pieces.pop(); pieces[0] = { pts: [...last.pts, ...pieces[0].pts], info: [...(last.info || []), ...(pieces[0].info || [])], start: last.start, end: pieces[0].end, samples: [...last.samples, ...pieces[0].samples] };
+  }
+  // a piece that closes on itself and runs the other way round than the shape is a fold of the offset, not part of it
+  const areaOf = (pts) => BU.polyArea(pts);
+  const srcSign = cyclic ? Math.sign(BU.polyArea(src.pts || [])) : 0;
+  const folded = (pc) => cyclic && pieces.length > 1 && dist2(pc.end, pc.start) <= tol * 1000 && srcSign && Math.sign(areaOf(pc.pts)) === -srcSign;
+  const keep = pieces.filter((pc) => pc.pts.length && pc.samples.length && !pc.samples.some(tooClose) && !folded(pc));
+  if (!keep.length) return [];
+  if (keep.length === pieces.length) return [raw]; // nothing to drop: the offset as it was
+  // join the pieces that are left end to start
+  const near = (a, b) => dist2(a, b) <= Math.max(tol * 1000, Math.abs(d) * 1e-7);
+  const out = [];
+  const pool = keep.slice();
+  while (pool.length) {
+    const chain = [pool.shift()];
+    for (let grew = true; grew;) {
+      grew = false;
+      const tail = chain[chain.length - 1];
+      if (near(tail.end, chain[0].start) && chain.length > 0 && (chain.length > 1 || tail.pts.length > 1)) break;
+      const k = pool.findIndex((pc) => near(pc.start, tail.end));
+      if (k >= 0) { chain.push(pool.splice(k, 1)[0]); grew = true; }
+    }
+    // the pieces of one segment that were cut and are both kept become one segment again
+    const items = [];
+    for (const pc of chain) pc.pts.forEach((pt, k) => items.push({ pt, ...((pc.info || [])[k] || { seg: -1 }) }));
+    const merged = [];
+    for (const it of items) {
+      const pv = merged[merged.length - 1];
+      if (pv && it.seg >= 0 && pv.seg === it.seg && Math.abs(pv.t1 - it.t0) < 1e-9) {
+        if (it.arc) { const b = Math.tan((BU.bulgeAngle(BU.bulgeOf(pv.pt)) + BU.bulgeAngle(BU.bulgeOf(it.pt))) / 4); pv.pt = b ? [pv.pt[0], pv.pt[1], b] : [pv.pt[0], pv.pt[1]]; }
+        pv.t1 = it.t1; continue;
+      }
+      merged.push({ ...it });
+    }
+    const pts = merged.map((it) => it.pt);
+    const isClosed = near(chain[chain.length - 1].end, chain[0].start);
+    if (!isClosed) { const e = chain[chain.length - 1].end; pts.push([e[0], e[1]]); }
+    const clean = cleanB(pts);
+    if (clean.length < 2) continue;
+    out.push(fresh(src, { pts: clean, closed: isClosed && clean.length > 2 }));
+  }
+  // the longest piece first
+  const lenOf = (e) => { let L = 0; const P = e.pts; const m = e.closed ? P.length : P.length - 1; for (let i = 0; i < m; i++) L += BU.segLength(P[i], P[(i + 1) % P.length], BU.bulgeOf(P[i])); return L; };
+  return out.sort((a, b) => lenOf(b) - lenOf(a));
 }
 // drop repeated points; a dropped point's bulge passes to the one kept
 function cleanB(pts) {

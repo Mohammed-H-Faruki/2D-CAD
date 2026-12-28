@@ -135,7 +135,11 @@ export function installLisp(api = {}) {
       <div class="opt-note" id="lspMsg"></div>
       <div class="row"><button class="btn" data-x>Close</button></div>`;
   }
-  async function readFiles(input) { const out = []; for (const f of [...(input.files || [])]) out.push({ name: f.name, text: await f.text() }); return out; }
+  // the system's own Open window where the app gives one (macOS has no other), else the browser's file box
+  async function readFiles(input) {
+    const list = api.pickFiles ? await api.pickFiles('.lsp', true) : [...(input.files || [])];
+    const out = []; for (const f of list) out.push({ name: f.name, text: await f.text() }); return out;
+  }
   function openAppload() {
     if (!api.openDialog) { echo('APPLOAD needs the app\'s dialog box.', 'err'); return; }
     const card = api.openDialog(applOadHtml());
@@ -144,8 +148,8 @@ export function installLisp(api = {}) {
     const refresh = () => { openAppload(); };
     card.querySelectorAll('[data-x]').forEach((b) => { b.onclick = () => api.closeDialog && api.closeDialog(); });
     const pick = q('#lspPick'), file = q('#lspFile'), add = q('#lspAdd'), sfile = q('#lspSuiteFile'), auto = q('#lspAuto');
-    if (pick && file) { pick.onclick = () => file.click(); file.onchange = async () => { const fs = await readFiles(file); const notes = []; for (const f of fs) { const r = await loadText(f.name, f.text); notes.push(`${f.name}: ${r.ok ? (r.commands.length ? r.commands.join(', ') : 'loaded') : 'error (see the command line)'}`); } refresh(); const m2 = card.querySelector('#lspMsg'); if (m2) m2.textContent = notes.join(' · '); }; }
-    if (add && sfile) { add.onclick = () => sfile.click(); sfile.onchange = async () => { const fs = await readFiles(sfile); for (const f of fs) suite.add(f.name, f.text); refresh(); }; }
+    if (pick && file) { const go = async () => { const fs = await readFiles(file); const notes = []; for (const f of fs) { const r = await loadText(f.name, f.text); notes.push(`${f.name}: ${r.ok ? (r.commands.length ? r.commands.join(', ') : 'loaded') : 'error (see the command line)'}`); } refresh(); const m2 = card.querySelector('#lspMsg'); if (m2) m2.textContent = notes.join(' · '); }; if (api.pickFiles) pick.onclick = go; else { pick.onclick = () => file.click(); file.onchange = go; } }
+    if (add && sfile) { const go = async () => { const fs = await readFiles(sfile); for (const f of fs) suite.add(f.name, f.text); if (fs.length) refresh(); }; if (api.pickFiles) add.onclick = go; else { add.onclick = () => sfile.click(); sfile.onchange = go; } }
     if (auto) auto.onchange = () => { suite.auto = !!auto.checked; };
     card.querySelectorAll('[data-rm]').forEach((b) => { b.onclick = () => { suite.remove(b.getAttribute ? b.getAttribute('data-rm') || b['data-rm'] : b.dataset.rm); refresh(); }; });
     void msg;

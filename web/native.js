@@ -14,10 +14,35 @@
   'use strict';
   if (typeof window === 'undefined' || typeof location === 'undefined') return;
   const inShell = location.protocol === 'twodcad:' || location.hostname === 'twodcad.localhost';
-  if (!inShell) return;
+  // settings that move to the new app once (not drawings, pictures or backups)
+  const SETTING = (k) => /^2dcad\./.test(k) && !/^2dcad\.(auto|autosave|bak|prev|thumb|clip)\b/.test(k);
+  if (!inShell) {
+    // the 0.21 window (Go shell on 127.0.0.1): hand its settings to the 0.22 app, which takes them over once
+    if (location.protocol === 'http:' && /^(127\.0\.0\.1|localhost)$/.test(location.hostname) && typeof fetch === 'function') {
+      let last = '';
+      const send = () => {
+        try {
+          const st = window.localStorage, o = {};
+          for (let i = 0; i < st.length; i++) { const k = st.key(i); if (k && SETTING(k)) o[k] = st.getItem(k); }
+          const body = JSON.stringify(o); if (body === last || body.length > 3e6) return; last = body;
+          fetch('/api/settings', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } }).catch(() => {});
+        } catch { /* no storage */ }
+      };
+      setTimeout(send, 3000); const t = setInterval(send, 60000); if (t && t.unref) t.unref();
+    }
+    return;
+  }
+  // only the app's own requests carry this header; the desktop shell answers /api/* only with it
+  const realFetch = window.fetch.bind(window);
+  const isApi = (u) => { try { const x = new URL(typeof u === 'string' ? u : u && u.url ? u.url : String(u), location.href); return x.origin === location.origin && x.pathname.startsWith('/api/'); } catch { return false; } };
+  window.fetch = (u, o) => {
+    if (!isApi(u)) return realFetch(u, o);
+    const opts = { ...(o || {}) }; const hd = new Headers(opts.headers || (u && u.headers) || {}); hd.set('X-2DCAD-App', '1'); opts.headers = hd;
+    return realFetch(u, opts);
+  };
   const ua = String(navigator.userAgent || '');
   const isMac = /Macintosh|Mac OS X/.test(ua) && !/Windows/.test(ua);
-  const post = (path, body, type) => fetch(path, { method: 'POST', body, headers: type ? { 'Content-Type': type } : {} });
+  const post = (path, body, type) => window.fetch(path, { method: 'POST', body, headers: type ? { 'Content-Type': type } : {} });
   const abortError = () => (typeof DOMException === 'function' ? new DOMException('The user aborted a request.', 'AbortError') : Object.assign(new Error('Aborted'), { name: 'AbortError' }));
 
   // ---------------------------------------------------------------- closing the app
@@ -41,7 +66,14 @@
   window.close = quit;
   const api = { isMac, requestClose };
   Object.defineProperty(window, '__twodcadNative', { value: api });
-  post('/api/native/hello').catch(() => {});
+  post('/api/native/hello').then((r) => (r.ok ? r.json() : null)).then((j) => {
+    // settings a 0.21 window left behind: taken over once, without replacing any made here since
+    const old = j && j.legacySettings;
+    if (!old || typeof old !== 'object') return;
+    try { const st = window.localStorage; for (const [k, v] of Object.entries(old)) if (SETTING(k) && typeof v === 'string' && st.getItem(k) == null) st.setItem(k, v); } catch { /* no storage */ }
+    post('/api/native/legacy-done').catch(() => {});
+    console.info('2DCAD: settings from version 0.21 were moved over.');
+  }).catch(() => {});
 
   // ---------------------------------------------------------------- alert / confirm / prompt (macOS)
   function syncDialog(kind, message, value) {
@@ -49,6 +81,7 @@
       const x = new XMLHttpRequest();
       x.open('POST', '/api/native/dialog', false); // a page dialog stops the page until answered
       x.setRequestHeader('Content-Type', 'application/json');
+      x.setRequestHeader('X-2DCAD-App', '1');
       x.send(JSON.stringify({ kind, message: message == null ? '' : String(message), value: value == null ? '' : String(value) }));
       if (x.status === 200) return JSON.parse(x.responseText);
     } catch (e) { console.warn('2DCAD: the system dialog could not be shown', e); }
@@ -62,18 +95,24 @@
 
   // ---------------------------------------------------------------- Open / Save dialogs
   class NativeFileHandle {
-    constructor(id, name) { this.kind = 'file'; this.name = name; this.nativeId = id; }
+    constructor(id, name, token) { this.kind = 'file'; this.name = name; this.nativeId = id; this.nativeToken = token || ''; this.bakOnWrite = false; this.lastBak = ''; }
     async getFile() {
-      const r = await fetch(`/api/native/read?id=${this.nativeId}`);
+      const r = await window.fetch(`/api/native/read?id=${this.nativeId}`);
       if (!r.ok) throw new Error(`Could not read ${this.name}.`);
       const b = await r.blob();
       return new File([b], this.name, { lastModified: +(r.headers.get('X-File-Modified') || 0) || Date.now() });
     }
     async createWritable() {
-      const parts = [], id = this.nativeId, name = this.name;
+      const parts = [], id = this.nativeId, name = this.name, hd = this;
+      // ISAVEBAK: the shell copies the file as it was to plan.bak before replacing it
+      const bak = hd.bakOnWrite ? '&bak=1' : ''; hd.bakOnWrite = false;
       return {
         async write(d) { parts.push(d && typeof d === 'object' && d.type === 'write' ? d.data : d); },
-        async close() { const r = await post(`/api/native/write?id=${id}`, new Blob(parts)); if (!r.ok) throw new Error(`Could not write ${name}.`); },
+        async close() {
+          const r = await post(`/api/native/write?id=${id}${bak}`, new Blob(parts));
+          if (!r.ok) { let m = ''; try { m = (await r.json()).error || ''; } catch { /* */ } throw new Error(`Could not write ${name}${m ? `: ${m}` : '.'}`); }
+          try { const j = await r.json(); hd.lastBak = (j && j.bak) || ''; } catch { hd.lastBak = ''; }
+        },
         async abort() { parts.length = 0; },
       };
     }
@@ -87,17 +126,34 @@
   }));
   async function pick(kind, opts) {
     const o = opts || {};
-    const r = await post(`/api/native/pick-${kind}`, JSON.stringify({ title: kind === 'open' ? 'Open' : 'Save As', suggestedName: o.suggestedName || '', filters: filtersOf(o.types) }), 'application/json');
+    const r = await post(`/api/native/pick-${kind}`, JSON.stringify({ title: o.title || (kind === 'open' ? 'Open' : 'Save As'), suggestedName: o.suggestedName || '', filters: filtersOf(o.types), multiple: !!o.multiple }), 'application/json');
     if (r.status === 204) throw abortError();
     if (!r.ok) throw new Error('The file dialog could not be shown.');
     const j = await r.json();
-    return new NativeFileHandle(j.id, j.name);
+    return (j.files || [j]).map((f) => new NativeFileHandle(f.id, f.name, f.token));
   }
-  const polyfilled = typeof window.showOpenFilePicker !== 'function' || typeof window.showSaveFilePicker !== 'function';
-  if (polyfilled) {
-    window.showOpenFilePicker = async (opts) => [await pick('open', opts)];
-    window.showSaveFilePicker = async (opts) => pick('save', opts);
-  }
+  // The system's own Open and Save windows on Windows and macOS (WKWebView has no File System Access
+  // API, and with the shell's own dialogs the backup file can go beside the drawing on both).
+  const polyfilled = true;
+  window.showOpenFilePicker = async (opts) => pick('open', opts);
+  window.showSaveFilePicker = async (opts) => (await pick('save', opts))[0];
+  /** A file from the recent list (only files picked in a dialog before have a token). */
+  api.reopen = async (token) => {
+    const r = await window.fetch(`/api/native/reopen?token=${encodeURIComponent(token)}`);
+    if (!r.ok) return null;
+    const j = await r.json();
+    return new NativeFileHandle(j.id, j.name, j.token);
+  };
+  // automatic saves: files in the app's data folder (web/recovery.js)
+  api.autosave = {
+    list: async () => { const r = await window.fetch('/api/native/autosave-list'); if (!r.ok) throw new Error('the automatic saves could not be listed'); return r.json(); },
+    get: async (key) => { const r = await window.fetch(`/api/native/autosave?key=${encodeURIComponent(key)}`); return r.ok ? r.text() : null; },
+    put: async (key, meta, text) => {
+      const r = await post(`/api/native/autosave?key=${encodeURIComponent(key)}&meta=${encodeURIComponent(JSON.stringify(meta))}`, text, 'application/json');
+      if (!r.ok) { let m = ''; try { m = (await r.json()).error || ''; } catch { /* */ } throw new Error(m || `the file could not be written (${r.status})`); }
+    },
+    del: async (key) => { await window.fetch(`/api/native/autosave?key=${encodeURIComponent(key)}`, { method: 'DELETE' }); },
+  };
 
   // ---------------------------------------------------------------- links, About, downloads, printing
   function showAbout() {
@@ -139,7 +195,7 @@
   };
   async function download(a) {
     try {
-      const b = await (await fetch(a.href)).blob();
+      const b = await (await realFetch(a.href)).blob();
       const name = a.getAttribute('download') || 'download';
       const r = await post(`/api/native/download?name=${encodeURIComponent(name)}`, b);
       if (r.ok) { const j = await r.json(); console.info(`2DCAD: saved ${j.path}`); }

@@ -406,7 +406,7 @@ function svgBody(o, prims, st) {
         const deg = -(p.rot || 0) * 180 / Math.PI;
         const fam = AN.fontKind(p.font);
         const k = runScale(p, fam), ob = (p.obl || 0) * 180 / Math.PI;
-        const family = AN.fontCss(p.font).replace(/"/g, "'");
+        const family = esc(AN.fontCss(p.font).replace(/"/g, "'"));
         const extra = `${p.bold ? ' font-weight="bold"' : ''}${p.italic ? ' font-style="italic"' : ''}${p.ul ? ' text-decoration="underline"' : ''}`;
         let pos, tr;
         if (Math.abs(k - 1) > 1e-9 || Math.abs(ob) > 1e-9) {

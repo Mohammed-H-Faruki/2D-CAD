@@ -186,11 +186,7 @@ export function install(A) {
   };
 
   // ---------------------------------------------------------------- DRAWINGRECOVERY
-  C.DRAWINGRECOVERY = (c) => {
-    let s = null; try { s = JSON.parse(window.localStorage.getItem('2dcad.autosave') || 'null'); } catch { s = null; }
-    if (!s || !s.doc) { const cc = wire(A.openDialog(`${head('Drawing Recovery')}<div class="opt-note">No automatic save copies were found. 2DCAD keeps one every SAVETIME minutes (${A.getVar('SAVETIME') ?? 10}) while a drawing has changes.</div><div class="row"><span class="spacer"></span><button class="btn primary" data-x>Close</button></div>`)); void cc; c.msg('No drawing recovery files.'); return; }
-    A.offerRecovery();
-  };
+  C.DRAWINGRECOVERY = async (c) => { const n = await A.offerRecovery(true); if (!n) c.msg('No drawing was recovered.'); };
 
   // ---------------------------------------------------------------- HIDEPALETTES / SHOWPALETTES
   const palHidden = () => document.body.classList.contains('pal-hidden');

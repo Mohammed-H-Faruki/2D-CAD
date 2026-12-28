@@ -337,7 +337,7 @@ R14.OFFSET = async (c) => {
     for (;;) {
       const dist = (q) => (through ? G.dist(ent, q, c.doc) : d);
       const side = await c.point(`${through ? 'Specify through point' : 'Specify point on side to offset'} or [Exit/Multiple/Undo] <Exit>`, { keywords: ['Exit', 'Multiple', 'Undo'], default: 'Exit', nosnap: !through,
-        preview: (q) => { const o = off(ent, dist(q), q); return o ? [o] : []; } });
+        preview: (q) => { const o = off(ent, dist(q), q); return o ? [o, ...(o.more || [])] : []; } });
       if (side === null || side === undefined || side === 'Exit') { if (multiple) break; return; }
       if (side === 'Multiple') { multiple = true; continue; }
       if (side === 'Undo') { const n = made.pop(); if (n) { c.remove([n.id]); if (multiple && made.length) ent = c.get(made[made.length - 1].id) || ent; } else c.msg('Nothing to undo.'); continue; }
@@ -346,6 +346,7 @@ R14.OFFSET = async (c) => {
       const o = off(ent, dd, side);
       if (!o) { c.msg('Cannot offset that object.'); if (multiple) continue; break; }
       const n = place(ent, o); made.push(n);
+      for (const x of o.more || []) made.push(place(ent, x)); // an offset that splits the shape gives more than one piece
       if (!multiple) break;
       ent = n; // Multiple: the next offset goes from the new copy, same distance
     }

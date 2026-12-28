@@ -27,6 +27,8 @@ import { drawConstraints, MARKER, IMAGES, RENDER } from './render.js';
 import { installR9, HOOKS as R9H } from './r9.js';
 import * as R9G from './r9geom.js';
 import * as APP9 from './app9.js';
+import * as RC from './recovery.js';
+import * as FID from './fidelity.js';
 import { installR10, HOOKS as R10H } from './r10.js';
 import * as APP10 from './app10.js';
 import * as DB from './dynblock.js';
@@ -63,7 +65,7 @@ installR16();
 let app10 = null;
 
 const $ = (s) => document.querySelector(s);
-const h = (tag, attrs = {}, html) => { const e = document.createElement(tag); for (const k in attrs) { if (k === 'class') e.className = attrs[k]; else if (k.startsWith('on')) e.addEventListener(k.slice(2), attrs[k]); else e.setAttribute(k, attrs[k]); } if (html !== undefined) e.innerHTML = html; return e; };
+const h = (tag, attrs = {}, html) => { const e = document.createElement(tag); for (const k in attrs) { if (k === 'class') e.className = attrs[k]; else if (k.startsWith('on')) e.addEventListener(k.slice(2), attrs[k]); else e.setAttribute(k, attrs[k]); } if (html !== undefined) { if (tag === 'option') e.textContent = String(html); else e.innerHTML = html; } return e; }; // an option holds text only: names from a drawing never become markup
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 let DXF = null, EXP = null;
 let MG_ = null; // palettes and managers (managers.js), installed before the chrome is built
@@ -3063,15 +3065,58 @@ async function closeTab(i) {
     if (a === 'Yes') { await fileSave(false); if (dirty) return; }
     dirty = false;
   }
-  if (i !== curTab || onStart) { const t = docTabs[i]; if (t.dirty && !confirm(`${t.name} has unsaved changes. Close it anyway?`)) return; docTabs.splice(i, 1); if (curTab > i) curTab--; lastTab = Math.min(lastTab, docTabs.length - 1); if (!docTabs.length) { newTab(`Drawing${++drawSeq}.dwg`); } updateTitle(); if (onStart) shell.renderStart(); return; }
+  if (i !== curTab || onStart) { const t = docTabs[i]; if (t.dirty && !confirm(`${t.name} has unsaved changes. Close it anyway?`)) return; clearTabAutosave(t); docTabs.splice(i, 1); if (curTab > i) curTab--; lastTab = Math.min(lastTab, docTabs.length - 1); if (!docTabs.length) { newTab(`Drawing${++drawSeq}.dwg`); } updateTitle(); if (onStart) shell.renderStart(); return; }
   if (!confirmDiscard()) return;
   if (run) cancelCommand(true);
+  clearTabAutosave(docTabs[i]);
   docTabs.splice(i, 1);
   if (!docTabs.length) { curTab = -1; newTab(`Drawing${++drawSeq}.dwg`); echo('New drawing.', 'ok'); return; }
   restoreTab(Math.min(i, docTabs.length - 1)); resize();
 }
 /** A tab nobody has touched yet: an opened file goes there instead of a new tab. */
 const pristine = () => !onStart && untitled && !dirty && !doc.ents.length && !undoStack.length && !fileHandle;
+
+// ------------------------------------------------------------------ automatic save of every open drawing with changes
+// (recovery.js keeps them in the app's data folder, or in the browser's IndexedDB): one entry per tab
+const tabKey = (t) => (t.rkey = t.rkey || RC.newKey());
+function clearTabAutosave(t) { if (!t || !t.rkey) return; const k = t.rkey; t.autoFp = null; RC.remove(k).catch(() => {}); }
+let autoBusy = false, autoErr = '';
+/** Writes each open drawing that has changes and has changed since its last automatic save. Returns how many were written. */
+async function autosaveAll(force) {
+  if (autoBusy) return 0;
+  autoBusy = true; let n = 0;
+  try {
+    for (let i = 0; i < docTabs.length; i++) {
+      const t = docTabs[i]; if (!t || t.phantom) continue;
+      const cur = i === curTab && !onStart;
+      const d = cur ? doc : t.doc, name = cur ? fileName : t.name;
+      if (!(cur ? dirty : t.dirty) || !d) continue;
+      let text;
+      try { text = JSON.stringify(canon(d), (k, v) => (k === 'activeVp' ? undefined : v)); } catch (e) { echo(`Automatic save of ${name} failed: ${e.message}`, 'err'); continue; }
+      const fp = RC.fingerprint(text);
+      if (!force && t.autoFp === fp) continue;
+      try {
+        await RC.write(tabKey(t), { name, count: (d.ents || []).length + ((LY.isSwapped(d) && d._model) ? d._model.length : 0) }, text);
+        t.autoFp = fp; n++; autoErr = '';
+      } catch (e) { const m = `Automatic save of ${name} failed: ${e.message}`; if (m !== autoErr) { autoErr = m; echo(m, 'err'); } }
+    }
+  } finally { autoBusy = false; }
+  if (n) echo(`Automatic save: ${n === 1 ? '1 drawing' : `${n} drawings`} kept for recovery.`);
+  return n;
+}
+/** A drawing from an automatic save, in a tab of its own (it keeps its recovery entry until saved or closed). */
+function recoverDoc(d, name, key) {
+  try {
+    if (run) cancelCommand(true);
+    const nm = String(name || 'Drawing1.dwg');
+    if (!pristine()) newTab(nm);
+    replaceDoc(normalizeDoc(d), true); resetHistory();
+    fileName = nm; fileHandle = null; untitled = true; dirty = true;
+    const t = docTabs[curTab]; if (t) { t.rkey = key || RC.newKey(); t.autoFp = null; }
+    updateTitle(); if (!curLayout()) zoomExtents();
+    return true;
+  } catch (e) { console.error(e); echo(`Could not recover ${name}: ${e.message}`, 'err'); return false; }
+}
 
 function fileNew() {
   newTab(`Drawing${++drawSeq}.dwg`);
@@ -3165,13 +3210,16 @@ async function loadFile(file, handle) {
       }
     }
     if (run) cancelCommand(true);
+    const dropped = d && d.dropped && Object.keys(d.dropped).length ? { ...d.dropped } : null;
     const nd = normalizeDoc(d);
     if (!pristine()) newTab(nm);
+    if (docTabs[curTab]) { docTabs[curTab].dropped = dropped; docTabs[curTab].lossOk = ''; }
     fileName = nm; fileHandle = nh; dwgVersion = nv; untitled = false; dirty = false; resetHistory(); readOnly = roNext; roNext = false; if (readOnly) fileHandle = null;
     replaceDoc(nd, true); updateTitle();
     if (!curLayout()) zoomExtents();
     SH.noteRecent(file.name, handle || null); noteSaved(); if (app18h) app18h.keepThumb(file.name);
     echo(`Opened ${file.name} (${doc.ents.length} objects, ${doc.layers.length} layers).`, 'ok');
+    if (dropped) echo(`${file.name} holds objects 2DCAD can't read yet: ${FID.describeDropped(dropped).join(', ')}. They are not shown, and saving this drawing would leave them out (2DCAD asks first). Keep the original file.`, 'err');
   } catch (e) { console.error(e); echo(`Could not open ${file.name}: ${e.message}`, 'err'); }
 }
 
@@ -3231,8 +3279,27 @@ function chooseType(title, options, def, nameField) {
   });
 }
 
+/**
+ * Before a drawing is written: if the file would lose anything (objects not read when it was opened, or objects
+ * the format can't hold), say what and ask. The same list is asked about once per drawing; after that each save
+ * says it in one line. Resolves to false when the user says no.
+ */
+let lossAsk = (msg) => confirm(msg);
+async function lossCheck(fmt, name) {
+  const t = docTabs[curTab];
+  const list = FID.saveLosses(doc, fmt, t && t.dropped);
+  if (!list.length) return true;
+  const key = `${fmt}|${FID.lossKey(list)}`;
+  if (t && t.lossOk === key) { echo(`Not kept in ${name}: ${list.map((x) => x.text).join('; ')}.`, 'err'); return true; }
+  const ok = await lossAsk(`Saving ${name} will not keep everything:\n\n${list.map((x) => `• ${x.text}`).join('\n')}\n\nSave anyway? (Choose Cancel to keep the file as it is; a .2dcad file keeps all of 2DCAD's own objects.)`);
+  if (!ok) { echo('Not saved: the file would have lost objects (see the list).', 'err'); return false; }
+  if (t) t.lossOk = key;
+  echo(`Not kept in ${name}: ${list.map((x) => x.text).join('; ')}.`, 'err');
+  return true;
+}
 // writes the drawing in the format chosen by extension (and DWG version / DXF flavour)
 async function writeAs(name, fmt, ver, handle) {
+  if (!(await lossCheck(fmt === 'dxf' ? (ver === 'R2000' ? 'dxf2000' : 'dxf12') : fmt, name))) throw Object.assign(new Error('Not saved.'), { name: 'AbortError' });
   if (fmt === 'dwg') {
     if (!(await dwgCheck())) throw Object.assign(new Error('DWG support is not installed.'), { quiet: true });
     return writeFile(name, await dwgBytes(ver), 'DWG drawing', 'application/acad', '.dwg', handle);
@@ -3248,7 +3315,9 @@ const fmtOf = (n) => (/\.dwg$/i.test(n) ? 'dwg' : /\.dxf$/i.test(n) ? 'dxf' : 't
 
 /** ISAVEBAK 1: keep the file as it was before it is saved over (in this browser: a page can't put a .bak beside it). */
 async function keepBak(hd) {
-  if (!hd || getVar('ISAVEBAK') !== 1 || !hd.getFile) return;
+  if (!hd || getVar('ISAVEBAK') !== 1) return;
+  if (hd.nativeId) { hd.bakOnWrite = true; return; } // the desktop app copies the file to plan.bak beside it before it is replaced
+  if (!hd.getFile) return;
   try { const f = await hd.getFile(); const b = new Uint8Array(await f.arrayBuffer()); lastBak = { name: `${baseName(f.name)}.bak`, bytes: b, time: Date.now() };
     if (b.length < 1.5e6) { let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); window.localStorage.setItem(`2dcad.bak:${f.name}`, btoa(bin)); } } catch { /* nothing to keep */ }
 }
@@ -3291,6 +3360,7 @@ async function fileSave(as) {
       const types = isDwg || pref.startsWith('dwg') ? [SAVE_TYPES.dwg, SAVE_TYPES.twod, SAVE_TYPES.dxf12, SAVE_TYPES.dxf2000] : pref === 'dxf:R2000' ? [SAVE_TYPES.dxf2000, SAVE_TYPES.twod, SAVE_TYPES.dwg, SAVE_TYPES.dxf12] : pref === 'dxf:R12' ? [SAVE_TYPES.dxf12, SAVE_TYPES.twod, SAVE_TYPES.dwg, SAVE_TYPES.dxf2000] : [SAVE_TYPES.twod, SAVE_TYPES.dwg, SAVE_TYPES.dxf12, SAVE_TYPES.dxf2000];
       hd = await window.showSaveFilePicker({ suggestedName: isDwg ? fileName : `${baseName(fileName)}${pref.startsWith('dwg') ? '.dwg' : pref.startsWith('dxf') ? '.dxf' : '.2dcad'}`, types });
       name = hd.name; fmt = fmtOf(name);
+      if (hd.nativeId && getVar('ISAVEBAK') === 1) hd.bakOnWrite = true; // saving over a file: its old copy goes to .bak first
       if (fmt === 'dwg') {
         const ch = await chooseType('DWG options', dwgVersions(st), isDwg ? dwgVersion : lastDwgVersion(st));
         if (!ch) return;
@@ -4719,13 +4789,20 @@ function answerNext(text, tries = 8) {
   };
   Promise.resolve().then(() => go(tries));
 }
-function pickFileDialog(accept) {
+/** "Files of type" for the system's Open window, from an accept list such as "image/png,.png,.jpg". */
+const acceptTypes = (accept) => { const exts = [...new Set(String(accept || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^\.[a-z0-9]+$/.test(x)))]; return exts.length ? [{ description: `Files (${exts.map((x) => `*${x}`).join(', ')})`, accept: { 'application/octet-stream': exts } }] : []; };
+/** Picks files to read: in the desktop app the system's own Open window (macOS has no other), in a browser its file box. */
+async function pickFilesDialog(accept, multiple) {
+  if (window.__twodcadNative && typeof window.showOpenFilePicker === 'function') {
+    try { const hs = await window.showOpenFilePicker({ types: acceptTypes(accept), multiple: !!multiple }); const out = []; for (const hd of hs) out.push(await hd.getFile()); return out; } catch (e) { if (e.name !== 'AbortError') echo(`Could not open the file: ${e.message}`, 'err'); return []; }
+  }
   return new Promise((resolve) => {
-    const inp = h('input', { type: 'file', accept }); inp.style.display = 'none';
-    inp.addEventListener('change', () => { const f = inp.files && inp.files[0]; inp.remove(); resolve(f || null); });
+    const inp = h('input', { type: 'file', accept }); inp.style.display = 'none'; if (multiple) inp.multiple = true;
+    inp.addEventListener('change', () => { const f = [...(inp.files || [])]; inp.remove(); resolve(f); });
     document.body.appendChild(inp); inp.click();
   });
 }
+function pickFileDialog(accept) { return pickFilesDialog(accept, false).then((a) => a[0] || null); }
 MG_ = MG.install({
   get doc() { return doc; }, sel, selEnts, h, $, ICONS, echo, settings, view, setVar: (n, v) => setVar(n, v), getVar: (n) => getVar(n),
   layerFilterDialog: (f) => app16h && app16h.layerFilterDialog(f), openDialog: (html) => openDialog(html), closeDialog: () => closeDialog(),
@@ -4826,6 +4903,8 @@ const app9 = APP9.install({
     if (bb) { const vr = view.worldRect(); if (bb[0] < vr[0] || bb[1] < vr[1] || bb[2] > vr[2] || bb[3] > vr[3]) { const m = Math.max(bb[2] - bb[0], bb[3] - bb[1], 1) * 0.3; doZoom({ window: [bb[0] - m, bb[1] - m, bb[2] + m, bb[3] + m] }); } }
   },
   isDirty: () => dirty, fileName: () => fileName, canonical: () => canon(doc),
+  autosaveAll: (force) => autosaveAll(force), clearAutosave: () => clearTabAutosave(docTabs[curTab]),
+  recoverDoc: (d, name, key) => recoverDoc(d, name, key),
   loadRecovered: (d, name) => { try { if (run) cancelCommand(true); replaceDoc(normalizeDoc(d), true); resetHistory(); fileName = name || 'Drawing1.2dcad'; fileHandle = null; dirty = true; updateTitle(); if (!curLayout()) zoomExtents(); echo('Recovered the automatically saved drawing. Save it to keep it.', 'ok'); } catch (e) { echo(`Recovery failed: ${e.message}`, 'err'); } },
 });
 { // INSERT shows the Blocks palette (current drawing, recent, libraries) and still takes a typed name; -INSERT / CLASSICINSERT stay on the command line
@@ -4914,7 +4993,7 @@ Object.assign(A15, { tabDoc: (i) => (i === curTab && !onStart ? doc : docTabs[i]
 Object.defineProperty(A15, 'running', { get: () => !!run });
 app16h = APP16.install(A15); LY.NEWVP.layers = () => doc.layers; setR16App(A15);
 const A17 = Object.assign(A15, { tabsList: () => docTabs, closeTab: (i) => closeTab(i), curTabIndex: () => (onStart ? -1 : curTab), fileSave: (as) => fileSave(as), isDirty: () => dirty,
-  offerRecovery: () => app9.offerRecovery(), resize: () => resize(), historyText: () => [...histEl.childNodes].map((n) => n.textContent).join('\n'), viewRect: () => view.worldRect(),
+  offerRecovery: (always) => app9.offerRecovery(always), resize: () => resize(), historyText: () => [...histEl.childNodes].map((n) => n.textContent).join('\n'), viewRect: () => view.worldRect(),
   pickFileBytes: async (accept) => { const f = await pickFileDialog(accept); return f ? { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) } : null; }, setSpace: (n) => setSpace(n), cmdIn, histEl, promptEl, recentCmds: () => recentCmds.slice() });
 const app17h = APP17.install(A17); app17keys = app17h.keys;
 app18h = APP18.install(Object.assign(A17, { dwgVersion: () => dwgVersion, loadFile: (f, hd) => loadFile(f, hd), saveNamed: (n, v) => saveNamed(n, v), fileOpenDialog: () => fileOpen(), recentHandle: (n) => SH.recentHandle(n), recentList: () => SH.recentList(), keepThumbFor: (n, u) => SH.keepThumb(n, u),
@@ -4935,6 +5014,7 @@ for (const k of ['-STYLE', '-ATTDEF', '-TABLESTYLE', '-TABLE']) delete P.ALIASES
 Object.assign(P.COMMANDS, APP21.R21_DESCS); if (!P.COMMANDS.ATTMODE) P.VARNAMES.set('ATTMODE', VDEF.get('ATTMODE')[4]); for (const [a, cm] of Object.entries(APP21.R21_ALIASES)) P.ALIASES[a] = cm;
 // round 22: LISP add-ons (APPLOAD, typed LISP, C:NAME commands)
 lispH = installLisp({
+  pickFiles: window.__twodcadNative ? (acc, many) => pickFilesDialog(acc, many) : undefined,
   get doc() { return doc; }, cmds: CMDS, descs: P.COMMANDS, aliases: P.ALIASES,
   commandFn: (n) => APPCMDS[n] || CMDS[n] || (IMMEDIATE[n] ? () => IMMEDIATE[n]() : null),
   resolveCommand: (s) => P.resolveCommand(s),
@@ -4998,12 +5078,12 @@ reindex(); renderLayers(); renderProps(); updateTitle(); showPrompt(); refreshVp
 // the command history starts empty, as in AutoCAD (the input's placeholder says where to type)
 dwgStatus(); // ask once at start-up whether DWG conversion is available
 cmdIn.focus();
-app9.offerRecovery();
+app9.offerRecovery().catch((e) => console.error(e));
 // STARTMODE 1: open on the Start tab with no drawing; Drawing1 waits behind it until New or the first drawing action
 if (getVar('STARTMODE') === 1 && typeof window.location !== 'undefined' && !/[?&]nostart\b/.test(String(window.location.search || '')) && pristine()) { docTabs[0].phantom = true; activateTab(-1); shell.renderTabs(); }
 
 // small debugging/automation hook
-window.twodcad = { lisp: lispH, get r21() { return app21h; }, get doc() { return doc; }, setCurrentLayer: (n) => setCurrentLayer(n), get promptLine() { return pending ? promptHist : ''; }, get startPhantom() { return !!(docTabs[0] && docTabs[0].phantom); }, get r18() { return app18h; }, get fileName() { return fileName; }, get dwgVersion() { return dwgVersion; }, runCommand, loadFile, submitInput, view, zoomExtents, sel, startGrip, toggles, settings, get prompt() { return promptText(); }, get running() { return run ? run.name : null; },
+window.twodcad = { p1: { autosaveAll: (f) => autosaveAll(f), setLossAsk: (f) => { lossAsk = f; }, tabs: () => docTabs, recoverDoc: (d, n, k) => recoverDoc(d, n, k) }, lisp: lispH, get r21() { return app21h; }, get doc() { return doc; }, setCurrentLayer: (n) => setCurrentLayer(n), get promptLine() { return pending ? promptHist : ''; }, get startPhantom() { return !!(docTabs[0] && docTabs[0].phantom); }, get r18() { return app18h; }, get fileName() { return fileName; }, get dwgVersion() { return dwgVersion; }, runCommand, loadFile, submitInput, view, zoomExtents, sel, startGrip, toggles, settings, get prompt() { return promptText(); }, get running() { return run ? run.name : null; },
   get r16() { return app16h; }, uiActs: UI_ACTS, ribbon: ribbonIndex, get ribbonApi() { return ribbonApi; }, tabs: { list: () => docTabs, get current() { return onStart ? -1 : curTab; }, activate: (i) => activateTab(i), close: (i) => closeTab(i), new: () => fileNew() }, cleanScreen, selChanged, get clipboard() { return getClip(); }, canvasMenu, palettes: palState, get docks() { return DK; }, resetPalettes,
   setSpace, enterVp, exitVp, get mspace() { return mspace; }, get layout() { return curLayout(); }, get lastPlot() { return lastPlot; }, plotTo, publishAll, plotState,
   get paperView() { return paperView; }, closeDialog, mg: MG_, props: { fields: () => MG_.propFields(), edit: (k, v) => MG_.editProp(k, v) }, qselect: (crit) => MG_.qselectApply(crit),

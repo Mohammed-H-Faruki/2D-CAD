@@ -43,8 +43,55 @@ pub fn origin() -> String {
 /// instead of Tauri's fall-back to index.html.
 struct AssetNames(HashSet<String>);
 
+/// Only the app's own pages may use /api/*: a request must come from the app's address (no
+/// Origin, or the app's own) and carry the X-2DCAD-App header that web/native.js adds to the
+/// app's own requests. A page from anywhere else can't add that header without the CORS
+/// pre-check, which this protocol never grants. The window also never shows another site.
+pub fn api_allowed(method: &str, path: &str, headers: &http::HeaderMap) -> bool {
+    if !path.starts_with("/api/") {
+        return true;
+    }
+    // the print window's page is loaded as a page (no header); it is used once and holds no data of the user's files
+    if path == "/api/native/printdoc" && method == "GET" {
+        return true;
+    }
+    let own = origin();
+    let own = own.trim_end_matches('/');
+    let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let origin_ok = match h("origin") {
+        "" => true,
+        o => o == own,
+    };
+    let referer_ok = match h("referer") {
+        "" => true,
+        r => r == own || r.starts_with(&format!("{own}/")),
+    };
+    origin_ok && referer_ok && h("x-2dcad-app") == "1" && method != "OPTIONS"
+}
+
+/// Pages the main window may show: the app's own address only. Web links open in the browser.
+fn navigation_allowed(app: &tauri::AppHandle, url: &tauri::Url) -> bool {
+    let own = origin();
+    if url.as_str().starts_with(own.as_str()) || url.as_str() == own.trim_end_matches('/') || url.scheme() == "about" {
+        return true;
+    }
+    if matches!(url.scheme(), "http" | "https" | "mailto") {
+        use tauri_plugin_opener::OpenerExt;
+        let _ = app.opener().open_url(url.as_str(), None::<&str>);
+    }
+    false
+}
+
 fn respond(app: &tauri::AppHandle, request: http::Request<Vec<u8>>) -> http::Response<Vec<u8>> {
     let (parts, body) = request.into_parts();
+    if !api_allowed(parts.method.as_str(), parts.uri.path(), &parts.headers) {
+        return http::Response::builder()
+            .status(403)
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .header("Cache-Control", "no-store")
+            .body(b"403 forbidden".to_vec())
+            .unwrap_or_else(|_| http::Response::new(Vec::new()));
+    }
     let req = Req {
         method: parts.method.as_str().to_ascii_uppercase(),
         path: parts.uri.path().to_string(),
@@ -65,9 +112,12 @@ fn respond(app: &tauri::AppHandle, request: http::Request<Vec<u8>>) -> http::Res
         };
         router::handle(&req, &lookup)
     };
+    let own = origin();
     let mut b = http::Response::builder()
         .status(resp.status)
-        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Allow-Origin", own.trim_end_matches('/'))
+        .header("Vary", "Origin")
+        .header("X-Content-Type-Options", "nosniff")
         .header("Access-Control-Expose-Headers", "X-DWG-Version, X-DWG-Warnings, X-File-Modified");
     for (k, v) in &resp.headers {
         b = b.header(k.as_str(), v.as_str());
@@ -130,8 +180,10 @@ fn main() {
             let names: HashSet<String> = app.asset_resolver().iter().map(|(k, _)| k.into_owned()).collect();
             app.manage(AssetNames(names));
             let url = origin().parse().expect("app address");
+            let nav = app.handle().clone();
             #[allow(unused_mut)]
             let mut w = WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(url))
+                .on_navigation(move |u| navigation_allowed(&nav, u))
                 .title("2DCAD")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(800.0, 560.0)
@@ -181,5 +233,31 @@ fn request_close(app: &tauri::AppHandle) {
             }
         }
         _ => app.exit(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{api_allowed, origin};
+    use tauri::http::{HeaderMap, HeaderValue};
+    fn hm(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.insert(*k, HeaderValue::from_str(v).unwrap());
+        }
+        m
+    }
+    #[test]
+    fn only_the_app_reaches_the_api() {
+        let own = origin();
+        let own = own.trim_end_matches('/');
+        assert!(api_allowed("GET", "/index.html", &hm(&[])));
+        assert!(api_allowed("POST", "/api/native/write", &hm(&[("x-2dcad-app", "1"), ("origin", own)])));
+        assert!(api_allowed("GET", "/api/native/read", &hm(&[("x-2dcad-app", "1"), ("referer", &format!("{own}/index.html"))])));
+        assert!(!api_allowed("POST", "/api/native/write", &hm(&[])), "no header");
+        assert!(!api_allowed("POST", "/api/dwg/open", &hm(&[("x-2dcad-app", "1"), ("origin", "https://evil.example")])));
+        assert!(!api_allowed("GET", "/api/native/quit", &hm(&[("x-2dcad-app", "1"), ("referer", "https://evil.example/x")])));
+        assert!(!api_allowed("OPTIONS", "/api/native/write", &hm(&[("x-2dcad-app", "1")])));
+        assert!(api_allowed("GET", "/api/native/printdoc", &hm(&[])));
     }
 }

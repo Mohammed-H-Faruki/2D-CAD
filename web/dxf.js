@@ -707,6 +707,7 @@ function layoutFromDxf(name, ents, info, layerByHandle) {
   return { name: (own && own.layout && own.layout.name) || name, paper, ents: ents.filter((e) => e.type !== '_viewport').map(move), viewports, _size: [PW, PH] };
 }
 
+const NOT_OBJECTS = new Set(['SEQEND', 'VERTEX', 'ENDBLK', 'BLOCK', 'ENDSEC', 'SECTION', 'EOF']);
 // Convert records [i..] to entities. Returns { ents, next } consuming POLYLINE/VERTEX/SEQEND and INSERT/ATTRIB runs.
 function convert(recs, i, ctx, inBlock) {
   const r = recs[i];
@@ -881,7 +882,9 @@ function convert(recs, i, ctx, inBlock) {
       }
       break;
     }
-    default: break; // 3D objects, ... skipped
+    default: // 3D objects, images, underlays, ... not read: counted, so the app can say what a save would lose
+      if (ctx && r.type && !NOT_OBJECTS.has(r.type)) { ctx.dropped = ctx.dropped || {}; ctx.dropped[r.type] = (ctx.dropped[r.type] || 0) + 1; }
+      break;
   }
   if (paper) for (const e of out) e._paper = true;
   return { ents: invisible && r.type !== 'VIEWPORT' ? [] : out, next };
@@ -1176,6 +1179,7 @@ export function parseDXF(text) {
   for (const L of doc.layouts || []) tidy(L.ents);
   for (const b of Object.values(doc.blocks)) tidy(b.ents);
   if (doc.textStyles && !AN.findKey(doc.textStyles, AN.STD)) doc.textStyles = { [AN.STD]: { ...AN.TEXTSTYLE_DEFAULT }, ...doc.textStyles };
+  if (ctx.dropped) doc.dropped = ctx.dropped; // { IMAGE: 2, PDFUNDERLAY: 1, ... } objects that were not read
   return doc;
 }
 

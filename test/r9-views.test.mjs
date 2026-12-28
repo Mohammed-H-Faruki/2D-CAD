@@ -9,7 +9,7 @@ import { boot, type, near, fresh, last, all, tick } from './r9-dom.mjs';
 import * as D from './r9-dom.mjs';
 
 const store = new Map();
-globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k), get length() { return store.size; }, key: (i) => [...store.keys()][i] ?? null };
 
 test('tile layouts cover the drawing area', () => {
   for (const cfg of ['single', '2v', '2h', '3r', '3l', '3a', '3b', '3h', '3v', '4']) {
@@ -126,11 +126,13 @@ test('automatic save to browser storage and recovery offer', async () => {
   D.L.app9.setOptions({ ...D.L.app9.options, autosave: 1 });
   await type('L', '0,0', '1,1', '');
   const now = Date.now; Date.now = () => now() + 120000;
-  try { D.L.app9.autoTick(); } finally { Date.now = now; }
-  const s = JSON.parse(store.get('2dcad.autosave'));
-  assert.ok(s.doc.ents.length >= 1);
+  let p; try { p = D.L.app9.autoTick(); } finally { Date.now = now; }
+  assert.equal(await p, 1);
+  const k = [...store.keys()].find((x) => x.startsWith('2dcad.auto:') && !x.endsWith(':meta'));
+  const s = JSON.parse(store.get(k));
+  assert.ok(s.ents.length >= 1);
   D.L.app9.offerRecovery(); D.L.closeDialog();
-  D.L.app9.clearAutosave(); assert.equal(store.get('2dcad.autosave'), undefined);
+  D.L.app9.clearAutosave(); await tick(); assert.equal(store.get(k), undefined);
   await tick();
 });
 
